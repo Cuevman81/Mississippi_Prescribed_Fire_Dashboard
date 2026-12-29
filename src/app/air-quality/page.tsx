@@ -54,7 +54,7 @@ export default function AirQualityPage() {
   const noForecastText = aqiLoading
     ? 'Loading forecast…'
     : aqiErrors.forecast
-      ? 'AirNow could not be reached, so the forecast is unknown.'
+      ? 'AirNow gave no usable answer for this location, so the forecast is unknown.'
       : 'No forecast issued. Mississippi forecasts run March through October.';
 
   return (
@@ -121,7 +121,7 @@ export default function AirQualityPage() {
               {aqiLoading
                 ? 'Loading current air quality from AirNow…'
                 : aqiErrors.current
-                  ? 'AirNow could not be reached, so current air quality is unknown.'
+                  ? 'AirNow gave no usable answer for this location, so current air quality is unknown.'
                   : 'AirNow has no current observations within 25 miles.'}
             </p>
           ) : (

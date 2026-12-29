@@ -100,8 +100,10 @@ function readAirNowList(raw: unknown): Record<string, unknown>[] {
     else if (v && typeof v === 'object') Object.values(v).forEach(collect);
   };
   collect(raw);
-  const failed = messages.some((m) => /invalid|key|limit|exceed|denied|authori|service|unavailable|time.?out/i.test(m));
+  const failed = messages.some((m) => /invalid|key|limit|exceed|denied|authori|service|unavailable|time.?out|database|retriev|fail/i.test(m));
   if (!failed && messages.some((m) => /\bno\b.*\b(forecasts?|observations?|data|results?)\b/i.test(m))) return [];
+  // Logged so an unfamiliar message can be identified; never with the key
+  console.error('AirNow message:', messages.join(' | ').replaceAll(API_KEY!, '[key]').slice(0, 300));
   throw new Error('AirNow returned an error instead of data');
 }
 
