@@ -85,7 +85,7 @@ Both are county-level only. The app does not touch the permit layer for bans, an
 
 *   **Ban whose order lists exemption 2 (Certified Burn Managers):** a prominent warning, not a veto. A certified prescribed burn manager may burn under an MFC burn permit; all other burning is prohibited.
 *   **Ban whose order does not list exemption 2, or an MFC ban:** RESTRICTED veto, the same as a Red Flag Warning.
-*   **Ban whose exemptions could not be read:** a warning that the exemption status is unknown.
+*   **Ban whose exemptions could not be read:** a warning that the exemption status is unknown. The status card is not green until the county order can be checked, but this is not a veto.
 
 **Failing visibly.** If the MFC county layer cannot be reached, is incomplete (not all 82 counties) or is malformed, the dashboard says "Burn ban status unavailable" and the status card never shows green. It never shows "no bans" in that case. The same applies when the county lookup for the selected point fails, or when MFC's data is more than a day old and the county shows no ban.
 

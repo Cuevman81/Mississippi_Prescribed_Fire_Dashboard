@@ -102,9 +102,23 @@ function readAirNowList(raw: unknown): Record<string, unknown>[] {
   collect(raw);
   const failed = messages.some((m) => /invalid|key|limit|exceed|denied|authori|service|unavailable|time.?out|database|retriev|fail/i.test(m));
   if (!failed && messages.some((m) => /\bno\b.*\b(forecasts?|observations?|data|results?)\b/i.test(m))) return [];
-  // Logged so an unfamiliar message can be identified; never with the key
-  console.error('AirNow message:', messages.join(' | ').replaceAll(API_KEY!, '[key]').slice(0, 300));
+  logAirNowReply(messages.join(' | '));
   throw new Error('AirNow returned an error instead of data');
+}
+
+/** Logged so an unfamiliar reply can be identified; never with the key */
+function logAirNowReply(text: string) {
+  console.error('AirNow message:', text.replaceAll(API_KEY!, '[key]').slice(0, 300) || '(empty reply)');
+}
+
+async function readAirNowJson(res: Response): Promise<unknown> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    logAirNowReply(text);
+    throw new Error('AirNow did not send JSON');
+  }
 }
 
 async function getCurrentAQI(lat: number, lon: number) {
@@ -117,7 +131,7 @@ async function getCurrentAQI(lat: number, lon: number) {
     return NextResponse.json({ error: 'Current AQI unavailable' }, { status: res.status });
   }
 
-  const raw = readAirNowList(await res.json());
+  const raw = readAirNowList(await readAirNowJson(res));
 
   // Normalize to our camelCase AQIObservation interface
   const data = raw
@@ -155,7 +169,7 @@ async function getForecastAQI(lat: number, lon: number) {
     return NextResponse.json({ error: 'AQI forecast unavailable' }, { status: res.status });
   }
 
-  const raw = readAirNowList(await res.json());
+  const raw = readAirNowList(await readAirNowJson(res));
 
   // Normalize to our camelCase AQIForecast interface. aqi -1 is AirNow's
   // "category forecast only, no number".
@@ -209,7 +223,7 @@ async function getStateMonitors() {
     return NextResponse.json({ error: 'Monitor data unavailable' }, { status: res.status });
   }
 
-  const data = readAirNowList(await res.json());
+  const data = readAirNowList(await readAirNowJson(res));
 
   // Deduplicate by site — keep latest reading per site+parameter
   const seen = new Map<string, Record<string, unknown>>();

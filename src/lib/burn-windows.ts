@@ -131,7 +131,8 @@ export function burnWindowRestrictions(opts: {
       vetoes.push({ message: burnBanStatus.message, until: null });
       break;
     case 'warning':
-      notes.push(burnBanStatus.message);
+      // Unreadable exemptions: not a veto, but no green until the order is checked
+      (burnBanStatus.ban?.exemptions === null ? unconfirmed : notes).push(burnBanStatus.message);
       break;
     case 'unknown':
       unconfirmed.push(burnBansLoaded ? burnBanStatus.message : 'Checking county burn bans…');

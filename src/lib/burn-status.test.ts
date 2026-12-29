@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { describeMFCPermit, evaluateBurnStatus, freshObservation } from './burn-status';
 import { DEFAULT_PRESCRIPTION } from './constants';
 import type { HourlyForecast, StationObservation } from './types';
-import type { WindowRestrictions } from './burn-windows';
+import { burnWindowRestrictions, type WindowRestrictions } from './burn-windows';
+import { banStatusForLocation, type BurnBanResult } from './burn-bans';
 
 const NOW = Date.parse('2026-12-29T18:00:00Z');
 const HOUR = {
@@ -68,6 +69,19 @@ describe('evaluateBurnStatus', () => {
   it('blocks green while any safety check is unconfirmed, but not for an exempting ban', () => {
     expect(run({ restrictions: { vetoes: [], notes: ['x'], unconfirmed: ['x'] } })).toMatchObject({ level: 'caution', reasons: ['x'] });
     expect(run({ restrictions: { vetoes: [], notes: ['exempting ban'], unconfirmed: [] } }).level).toBe('go');
+  });
+
+  it('a county ban: amber when exemptions are unreadable, green only if burn managers are exempt', () => {
+    const level = (exemptions: number[] | null) => {
+      const report = { available: true, stale: false, bannedCounties: [{ name: 'Hinds', mfcBan: false, exemptions }] } as unknown as BurnBanResult;
+      const restrictions = burnWindowRestrictions({
+        alerts: [], alertsAvailable: true, burnBansLoaded: true, now: NOW, burnBanStatus: banStatusForLocation(report, 'Hinds'),
+      });
+      return run({ restrictions }).level;
+    };
+    expect(level(null)).toBe('caution');
+    expect(level([1, 2])).toBe('go');
+    expect(level([1])).toBe('veto');
   });
 
   it('vetoes on any listed alert, even past its end time, but a dated veto only on its day', () => {
