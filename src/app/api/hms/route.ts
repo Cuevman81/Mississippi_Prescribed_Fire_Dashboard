@@ -143,12 +143,15 @@ export async function GET(request: NextRequest) {
     // No fire file is not the same as no fires: HMS publishes each day's
     // file some time after 00Z. Say so, and cache the answer only briefly
     // so the CDN picks the file up once it appears.
-    const fireError =
-      fires.status === 'rejected'
-        ? 'HMS fire data for this date could not be loaded'
-        : fires.value === null
-          ? 'HMS has not published fire data for this date yet'
+    // The same goes for smoke: "0 polygons" must mean HMS drew none.
+    const problem = (result: PromiseSettledResult<unknown>, name: string) =>
+      result.status === 'rejected'
+        ? `HMS ${name} data for this date could not be loaded`
+        : result.value === null
+          ? `HMS has not published ${name} data for this date yet`
           : undefined;
+    const fireError = problem(fires, 'fire');
+    const smokeError = problem(smoke, 'smoke');
 
     return NextResponse.json({
       fires: firePoints,
@@ -157,9 +160,10 @@ export async function GET(request: NextRequest) {
       region: regionParam,
       totalFires,
       ...(fireError ? { error: fireError } : {}),
+      ...(smokeError ? { smokeError } : {}),
     }, {
       headers: {
-        'Cache-Control': fireError
+        'Cache-Control': fireError || smokeError
           ? 'public, s-maxage=300, stale-while-revalidate=60'
           : 'public, s-maxage=3600, stale-while-revalidate=300'
       }
@@ -170,14 +174,16 @@ export async function GET(request: NextRequest) {
       fires: [],
       smoke: null,
       date: `${year}-${month}-${day}`,
-      error: 'HMS data may not be available for this date yet',
+      error: 'HMS fire data for this date could not be loaded',
+      smokeError: 'HMS smoke data for this date could not be loaded',
     });
   }
 }
 
 async function fetchAndParseShapefile(url: string): Promise<GeoJSON.FeatureCollection | null> {
   const res = await fetch(url, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) return null;
+  if (res.status === 404) return null; // not published yet
+  if (!res.ok) throw new Error(`HMS: HTTP ${res.status}`);
 
   const buffer = await res.arrayBuffer();
   const geojson = await shp(buffer);

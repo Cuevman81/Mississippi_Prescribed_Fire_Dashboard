@@ -11,7 +11,7 @@ import { getTodayStr } from '@/lib/utils';
 import { PERMIT_DISPERSION_COLORS } from '@/lib/constants';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer,
-  ScatterChart, Scatter, Cell, ZAxis, Customized, LabelList,
+  ScatterChart, Scatter, Cell, ZAxis, LabelList,
 } from 'recharts';
 import dynamic from 'next/dynamic';
 
@@ -20,12 +20,10 @@ const PermitMaps = dynamic(() => import('@/components/maps/PermitMaps'), { ssr: 
 type DateRange = 'today' | 'week' | 'month' | '6months';
 
 interface CountyWeather {
-  windSpeed: number;
-  windGust: number;
-  windDirection: number;
-  windDirectionCardinal: string;
-  mixingHeight: number;
-  transportWindSpeed: number;
+  mixingHeight: number; // ft
+  transportWindSpeed: number; // mph
+  transportWindDirection: number | null;
+  transportWindDirectionCardinal: string;
   ventilationIndex: number;
   dispersionQuality: string;
   source: string;
@@ -34,6 +32,7 @@ interface CountyWeather {
 export default function PermitsPage() {
   const [permits, setPermits] = useState<MFCPermit[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [dateRange, setDateRange] = useState<DateRange>('today');
   const [liveWeather, setLiveWeather] = useState<Record<string, CountyWeather>>({});
   const [weatherLoading, setWeatherLoading] = useState(false);
@@ -46,12 +45,11 @@ export default function PermitsPage() {
     async function fetchPermits() {
       try {
         const res = await fetch('/api/permits');
-        if (res.ok) {
-          const data = await res.json();
-          setPermits(data);
-        }
+        const data = res.ok ? await res.json() : null;
+        if (Array.isArray(data)) setPermits(data);
+        else setLoadFailed(true);
       } catch {
-        // Permits unavailable
+        setLoadFailed(true);
       }
       setLoading(false);
     }
@@ -151,20 +149,15 @@ export default function PermitsPage() {
       const live = liveWeather[p.county];
       if (!live) return p;
 
-      const vi = live.ventilationIndex;
-      let dispersionQuality: string;
-      if (vi < 20000) dispersionQuality = 'Poor (Trapping)';
-      else if (vi < 40000) dispersionQuality = 'Fair';
-      else dispersionQuality = 'Good (Clearing)';
-
+      // Transport wind, the same quantity MFC records: it carries the smoke
       return {
         ...p,
-        windSpeed: live.windSpeed,
-        windDirection: live.windDirectionCardinal,
+        windSpeed: live.transportWindSpeed,
+        windDirection: live.transportWindDirectionCardinal || p.windDirection,
         mixingHeight: live.mixingHeight,
         ventilationIndex: live.ventilationIndex,
-        dispersionQuality,
-        windDeg: live.windDirection,
+        dispersionQuality: live.dispersionQuality,
+        windDeg: live.transportWindDirection ?? p.windDeg,
       };
     });
   }, [todayPermits, liveWeather]);
@@ -174,9 +167,8 @@ export default function PermitsPage() {
     const ep = enrichedTodayPermits;
     const todayCount = ep.length;
     const todayAcres = ep.reduce((s, p) => s + (p.burnAcresEstimate || 0), 0);
-    const avgVI = ep.length > 0
-      ? ep.reduce((s, p) => s + p.ventilationIndex, 0) / ep.length
-      : 0;
+    const vis = ep.map((p) => p.ventilationIndex).filter((v): v is number => v !== null);
+    const avgVI = vis.length > 0 ? vis.reduce((s, v) => s + v, 0) / vis.length : null;
 
     const currentYearTotal = permits.filter(p => p.year === currentYear).length;
     const currentYearAcres = permits.filter(p => p.year === currentYear).reduce((s, p) => s + (p.burnAcresEstimate || 0), 0);
@@ -227,7 +219,7 @@ export default function PermitsPage() {
       count: number; vi: number; quality: string; county: string;
     }>();
     for (const p of enrichedTodayPermits) {
-      if (!p.windSpeed || !p.mixingHeight) continue;
+      if (!p.windSpeed || !p.mixingHeight || p.ventilationIndex === null) continue;
       if (!countyMap.has(p.county)) {
         countyMap.set(p.county, {
           windSpeed: p.windSpeed,
@@ -276,41 +268,9 @@ export default function PermitsPage() {
       .sort((a, b) => a.total - b.total); // ascending so top bar = highest
   }, [enrichedTodayPermits]);
 
-  // simplified risk zone renderer for Recharts Customized component
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const RiskZoneBackground = (props: any) => {
-    const { width, height, margin } = props;
-    if (!width || !height) return null;
-
-    const xLeft = margin.left;
-    const xRight = width - margin.right;
-    const yTop = margin.top;
-    const yBottom = height - margin.bottom;
-    const plotWidth = xRight - xLeft;
-    const plotHeight = yBottom - yTop;
-
-    return (
-      <g>
-        {/* Good zone background (top right) */}
-        <rect x={xLeft} y={yTop} width={plotWidth} height={plotHeight} fill="#99FF99" fillOpacity={0.15} />
-        {/* Fair zone (middle) */}
-        <path
-          d={`M ${xLeft},${yBottom} L ${xRight},${yBottom} L ${xRight},${yTop + plotHeight * 0.4} L ${xLeft},${yBottom - plotHeight * 0.4} Z`}
-          fill="#FFFF99" fillOpacity={0.3}
-        />
-        {/* Poor zone (bottom left) */}
-        <path
-          d={`M ${xLeft},${yBottom} L ${xRight},${yBottom} L ${xRight},${yBottom - plotHeight * 0.2} L ${xLeft},${yBottom - plotHeight * 0.1} Z`}
-          fill="#FF9999" fillOpacity={0.3}
-        />
-
-        {/* Labels */}
-        <text x={xRight - 40} y={yBottom - 20} fontSize={10} fill="#CC3333" fontWeight="bold" textAnchor="end">Poor</text>
-        <text x={xRight - 40} y={yTop + plotHeight / 2} fontSize={10} fill="#999933" fontWeight="bold" textAnchor="end">Fair</text>
-        <text x={xLeft + 40} y={yTop + 20} fontSize={10} fill="#339933" fontWeight="bold">Good</text>
-      </g>
-    );
-  };
+  // Chart limits: at least the usual range, stretched to fit today's points
+  const windMax = Math.ceil(Math.max(20, ...smokeRiskData.map((d) => d.windSpeed)) / 5) * 5;
+  const mixMax = Math.ceil(Math.max(5000, ...smokeRiskData.map((d) => d.mixingHeight)) / 1000) * 1000;
 
   // For the table: show permits based on date range, with enriched data for today
   const tablePermits = useMemo(() => {
@@ -331,8 +291,8 @@ export default function PermitsPage() {
     if (sortConfig !== null) {
       items.sort((a, b) => {
         const key = sortConfig.key as keyof typeof a;
-        let aValue = a[key] as string | number;
-        let bValue = b[key] as string | number;
+        let aValue = a[key] as string | number | null;
+        let bValue = b[key] as string | number | null;
 
         // Special handling for derived or combined fields
         if (sortConfig.key === 'type') {
@@ -344,6 +304,8 @@ export default function PermitsPage() {
           bValue = b.permitDate === todayStr && liveWeather[b.county] ? 'NWS' : 'MFC';
         }
 
+        // Blanks sort last either way
+        if (aValue === null || bValue === null) return aValue === bValue ? 0 : aValue === null ? 1 : -1;
         if (aValue < bValue) {
           return sortConfig.direction === 'asc' ? -1 : 1;
         }
@@ -366,6 +328,20 @@ export default function PermitsPage() {
     return (
       <div className="flex items-center justify-center h-96">
         <Loader2 className="h-8 w-8 animate-spin text-orange-600" />
+      </div>
+    );
+  }
+
+  // Say so rather than show zeros: "0 permits today" would be a false answer
+  if (loadFailed) {
+    return (
+      <div role="alert" className="flex flex-col items-center justify-center h-96 text-center gap-3">
+        <AlertTriangle className="h-8 w-8 text-amber-500" />
+        <p className="font-medium text-slate-700">MFC permit records could not be loaded.</p>
+        <p className="text-sm text-slate-500 max-w-md">
+          This does not mean there are no permits. The Mississippi Forestry Commission data service did not send a complete answer.
+        </p>
+        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>Try again</Button>
       </div>
     );
   }
@@ -394,7 +370,7 @@ export default function PermitsPage() {
             breakdown: stats.todayCounties > 0 ? `${stats.todayCounties} ${stats.todayCounties === 1 ? 'county' : 'counties'}` : undefined,
           },
           { label: "Today's Acres", value: formatNumber(Math.round(stats.todayAcres)), icon: MapPin },
-          { label: 'Avg VI (Today)', value: formatNumber(Math.round(stats.avgVI)), icon: AlertTriangle },
+          { label: 'Avg VI (Today)', value: stats.avgVI === null ? '—' : formatNumber(Math.round(stats.avgVI)), icon: AlertTriangle },
         ].map((s, i) => {
           const Icon = s.icon;
           return (
@@ -419,7 +395,7 @@ export default function PermitsPage() {
         <div className="flex items-center gap-2 text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
           <Radio className="h-3 w-3 animate-pulse flex-shrink-0" />
           <span>
-            Today&apos;s permits enriched with <strong>live NWS weather data</strong> for{' '}
+            Today&apos;s permits shown with the <strong>current NWS mixing height and transport wind</strong> for{' '}
             {(() => {
               const counties = Object.keys(liveWeather);
               const shown = counties.slice(0, 5).join(', ');
@@ -490,38 +466,36 @@ export default function PermitsPage() {
           <CardContent>
             {smokeRiskData.length > 0 ? (
               <ResponsiveContainer width="100%" height={350}>
-                <ScatterChart margin={{ top: 10, right: 10, bottom: 30, left: 50 }}>
-                  {/* Hyperbolic risk zone background */}
-                  <Customized component={RiskZoneBackground} />
+                <ScatterChart margin={{ top: 10, right: 10, bottom: 30, left: 10 }}>
                   <XAxis
                     dataKey="windSpeed"
                     type="number"
-                    domain={[0, 15]}
-                    name="Wind Speed"
+                    domain={[0, windMax]}
+                    name="Transport Wind"
                     unit=" mph"
                     tick={{ fontSize: 11 }}
-                    label={{ value: 'Wind Speed (mph)', position: 'bottom', fontSize: 11, offset: 10 }}
+                    label={{ value: 'Transport Wind (mph)', position: 'bottom', fontSize: 11, offset: 10 }}
                   />
                   <YAxis
                     dataKey="mixingHeight"
                     type="number"
-                    domain={[0, 5000]}
+                    domain={[0, mixMax]}
                     name="Mixing Height"
                     unit=" ft"
                     tick={{ fontSize: 11 }}
-                    label={{ value: 'Mixing Height (ft)', angle: -90, position: 'insideLeft', fontSize: 11, offset: -10 }}
+                    label={{ value: 'Mixing Height (ft)', angle: -90, position: 'insideLeft', fontSize: 11 }}
                   />
                   <ZAxis dataKey="acres" range={[100, 1000]} name="Acres" />
                   <Tooltip
                     content={({ active, payload }) => {
-                      if (!active || !payload?.[0]) return null;
-                      const d = payload[0].payload;
+                      const d = payload?.[0]?.payload;
+                      if (!active || !d?.county) return null;
                       return (
                         <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
                           <p className="font-bold">{d.county}</p>
                           <p>Permits: {d.count}</p>
                           <p>Total Acres: {formatNumber(Math.round(d.acres))}</p>
-                          <p>Wind: {d.windSpeed} mph</p>
+                          <p>Transport wind: {d.windSpeed} mph</p>
                           <p>Mix Height: {formatNumber(d.mixingHeight)} ft</p>
                           <p>VI: {formatNumber(d.vi)}</p>
                           <p className="font-medium">{d.quality}</p>
@@ -529,6 +503,18 @@ export default function PermitsPage() {
                       );
                     }}
                   />
+                  {/* The two grade limits: every point on a line has that ventilation index */}
+                  {[[20000, '#ef4444'], [40000, '#16a34a']].map(([vi, color]) => (
+                    <Scatter
+                      key={vi}
+                      data={viCurve(Number(vi), windMax, mixMax)}
+                      line={{ stroke: String(color), strokeWidth: 1.5, strokeDasharray: '5 4' }}
+                      shape={() => <g />}
+                      tooltipType="none"
+                      isAnimationActive={false}
+                      legendType="none"
+                    />
+                  ))}
                   <Scatter
                     data={smokeRiskData}
                     fillOpacity={0.85}
@@ -585,6 +571,7 @@ export default function PermitsPage() {
               <span><span className="inline-block w-3 h-3 rounded" style={{ background: '#ef4444' }} /> Poor (VI &lt; 20k)</span>
               <span><span className="inline-block w-3 h-3 rounded" style={{ background: '#eab308' }} /> Fair (20k–40k)</span>
               <span><span className="inline-block w-3 h-3 rounded" style={{ background: '#22c55e' }} /> Good (VI &gt; 40k)</span>
+              <span className="text-slate-400 italic">Dashed lines: VI 20,000 and 40,000 (ft × mph)</span>
               <span className="text-slate-400 italic">One point per county · bubble size = total acres</span>
             </div>
           </CardContent>
@@ -693,11 +680,11 @@ export default function PermitsPage() {
 
       {/* Permit Table with Date Range Filter */}
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-sm font-medium text-slate-500">
             Burn Permits ({formatNumber(tablePermits.length)} records)
           </CardTitle>
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {([
               ['today', 'Today'],
               ['week', 'This Week'],
@@ -730,8 +717,8 @@ export default function PermitsPage() {
                     { label: 'Mgr', key: 'certBurnManager' },
                     { label: 'Acres', key: 'burnAcresEstimate' },
                     { label: 'Wind Dir', key: 'windDirection' },
-                    { label: 'Wind Spd', key: 'windSpeed' },
-                    { label: 'Mix Ht', key: 'mixingHeight' },
+                    { label: 'Trans Wind (mph)', key: 'windSpeed' },
+                    { label: 'Mix Ht (ft)', key: 'mixingHeight' },
                     { label: 'VI', key: 'ventilationIndex' },
                     { label: 'Quality', key: 'dispersionQuality' },
                     { label: 'Source', key: 'source' },
@@ -781,9 +768,9 @@ export default function PermitsPage() {
                       </td>
                       <td className="px-2 py-1.5">{p.burnAcresEstimate}</td>
                       <td className="px-2 py-1.5">{p.windDirection}</td>
-                      <td className="px-2 py-1.5">{p.windSpeed}</td>
-                      <td className="px-2 py-1.5">{formatNumber(p.mixingHeight)}</td>
-                      <td className="px-2 py-1.5">{formatNumber(p.ventilationIndex)}</td>
+                      <td className="px-2 py-1.5">{p.windSpeed ?? '—'}</td>
+                      <td className="px-2 py-1.5">{p.mixingHeight === null ? '—' : formatNumber(p.mixingHeight)}</td>
+                      <td className="px-2 py-1.5">{p.ventilationIndex === null ? '—' : formatNumber(p.ventilationIndex)}</td>
                       <td className="px-2 py-1.5">
                         <span
                           className="px-1.5 py-0.5 rounded text-[10px] font-medium whitespace-nowrap"
@@ -812,4 +799,13 @@ export default function PermitsPage() {
       </Card>
     </div>
   );
+}
+
+/** Points along mixing height = VI / wind, kept inside the chart */
+function viCurve(vi: number, windMax: number, mixMax: number) {
+  const start = Math.max(vi / mixMax, 0.5);
+  return Array.from({ length: 41 }, (_, i) => {
+    const windSpeed = start + ((windMax - start) * i) / 40;
+    return { windSpeed, mixingHeight: vi / windSpeed };
+  });
 }

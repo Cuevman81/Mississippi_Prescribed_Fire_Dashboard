@@ -7,7 +7,7 @@ import { FFWI_SIGNIFICANT, FUEL_MOISTURE_1HR } from '@/lib/constants';
 import { motion } from 'framer-motion';
 
 export function FireIndices() {
-  const { forecast, currentForecastIdx, kbdi } = useDashboard();
+  const { forecast, currentForecastIdx, kbdi, prescription } = useDashboard();
   const current = forecast[currentForecastIdx] || forecast[0];
 
   if (!current) return null;
@@ -16,25 +16,31 @@ export function FireIndices() {
     {
       label: 'Surface Wind',
       value: formatWind(current.windDirectionCardinal, current.windSpeed, current.windGust),
-      warn: current.windGust > 25 ? 'Gusts >25 mph' : undefined,
+      warn: current.windGust !== null && current.windGust > prescription.windGustMax ? `Gusts over your ${prescription.windGustMax} mph limit` : undefined,
     },
     {
       label: 'Transport Wind',
-      value: `${current.transportWindDirectionCardinal} ${current.transportWindSpeed} mph (${current.transportWindSpeedMs} m/s)`,
+      value: current.transportWindSpeed === null
+        ? 'Not available'
+        : `${current.transportWindDirectionCardinal} ${current.transportWindSpeed} mph (${current.transportWindSpeedMs} m/s)`,
     },
     {
       label: 'Mixing Height',
-      value: `${formatNumber(current.mixingHeight)} ft`,
+      value: current.mixingHeight === null
+        ? 'Not available'
+        : `${formatNumber(current.mixingHeight)} ft (${formatNumber(Math.round(current.mixingHeight / 3.28084))} m)`,
     },
     {
       label: 'Haines Index',
       value: `${current.hainesIndex}`,
-      warn: current.hainesIndex >= 5 ? 'Elevated fire potential' : undefined,
+      warn: (current.hainesIndex ?? 0) >= 5 ? 'Elevated fire potential' : undefined,
+      // NWS sends no Haines Index for Mississippi, among other places
+      show: current.hainesIndex !== null,
     },
     {
       label: 'Precip Chance',
-      value: `${current.precipChance}%`,
-      show: current.precipChance > 0,
+      value: current.precipChance === null ? 'Not available' : `${current.precipChance}%`,
+      show: current.precipChance !== 0,
     },
     {
       label: 'KBDI (observed)',
@@ -56,16 +62,16 @@ export function FireIndices() {
           : undefined,
     },
     {
-      label: '10-Hr Fuel Moisture',
+      label: '10-Hr Fuel Moisture (est.)',
       value: `${current.fuelMoisture10hr}%`,
     },
     {
-      label: '100-Hr Fuel Moisture',
+      label: '100-Hr Fuel Moisture (est.)',
       value: `${current.fuelMoisture100hr}%`,
     },
     {
-      label: 'Ignition Probability',
-      value: `${current.ignitionProbability}%`,
+      label: 'Ignition Probability (NWCG)',
+      value: `${current.ignitionProbability <= 10 ? '≤' : ''}${current.ignitionProbability}%`,
     },
   ];
 
@@ -93,6 +99,9 @@ export function FireIndices() {
               </div>
             ))}
           </div>
+          <p className="mt-3 text-[10px] text-slate-400">
+            10- and 100-hour moisture are estimates from this hour&apos;s weather and your days-since-rain setting.
+          </p>
         </CardContent>
       </Card>
     </motion.div>

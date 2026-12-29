@@ -46,7 +46,8 @@ export function WeatherTrendChart() {
             <XAxis
               dataKey="time"
               tick={{ fontSize: 10 }}
-              interval={5}
+              interval="equidistantPreserveStart"
+              minTickGap={12}
             />
             <YAxis yAxisId="left" tick={{ fontSize: 11 }} />
             <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11 }} />

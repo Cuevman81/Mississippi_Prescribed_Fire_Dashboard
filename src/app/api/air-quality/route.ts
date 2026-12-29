@@ -86,6 +86,19 @@ function airNowUrl(path: string, lat: number, lon: number): string {
   return `https://www.airnowapi.org${path}?${params}`;
 }
 
+/**
+ * AirNow answers errors with HTTP 200 and a WebServiceError object instead of
+ * a list. "There are no current forecasts available" (Mississippi from
+ * November through February) is an ordinary empty answer; anything else is a
+ * failure and must not look like one.
+ */
+function readAirNowList(raw: unknown): Record<string, unknown>[] {
+  if (Array.isArray(raw) && !raw.some((r) => r?.WebServiceError)) return raw;
+  const text = JSON.stringify(raw ?? null);
+  if (/\bno\b[^"]*\b(forecasts?|observations?|data|results?)\b/i.test(text)) return [];
+  throw new Error('AirNow returned an error instead of data');
+}
+
 async function getCurrentAQI(lat: number, lon: number) {
   const res = await fetch(airNowUrl('/aq/observation/current/ziplatlong/', lat, lon), {
     signal: AbortSignal.timeout(AIRNOW_LATLON_TIMEOUT_MS),
@@ -96,10 +109,10 @@ async function getCurrentAQI(lat: number, lon: number) {
     return NextResponse.json({ error: 'Current AQI unavailable' }, { status: res.status });
   }
 
-  const raw = await res.json();
+  const raw = readAirNowList(await res.json());
 
   // Normalize to our camelCase AQIObservation interface
-  const data = (raw as Record<string, unknown>[])
+  const data = raw
     .map((obs: Record<string, unknown>) => ({
       dateObserved: String(pick(obs, 'dateObserved', 'DateObserved') ?? '').trim(),
       hourObserved: toHour(pick(obs, 'hourObserved', 'HourObserved')),
@@ -134,11 +147,11 @@ async function getForecastAQI(lat: number, lon: number) {
     return NextResponse.json({ error: 'AQI forecast unavailable' }, { status: res.status });
   }
 
-  const raw = await res.json();
+  const raw = readAirNowList(await res.json());
 
   // Normalize to our camelCase AQIForecast interface. aqi -1 is AirNow's
   // "category forecast only, no number".
-  const data = (raw as Record<string, unknown>[]).map((f: Record<string, unknown>) => ({
+  const data = raw.map((f: Record<string, unknown>) => ({
     dateIssue: String(pick(f, 'dateIssue', 'DateIssue') ?? '').trim(),
     // Trimmed because the page matches it against today's date with ===
     dateForecast: String(pick(f, 'dateValid', 'DateForecast', 'dateForecast') ?? '').trim(),
@@ -188,14 +201,14 @@ async function getStateMonitors() {
     return NextResponse.json({ error: 'Monitor data unavailable' }, { status: res.status });
   }
 
-  const data = await res.json();
+  const data = readAirNowList(await res.json());
 
   // Deduplicate by site — keep latest reading per site+parameter
   const seen = new Map<string, Record<string, unknown>>();
   for (const entry of data) {
     const key = `${entry.Latitude}_${entry.Longitude}_${entry.Parameter}`;
     const existing = seen.get(key);
-    if (!existing || entry.UTC > (existing.UTC as string)) {
+    if (!existing || String(entry.UTC) > String(existing.UTC)) {
       seen.set(key, entry);
     }
   }

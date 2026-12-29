@@ -53,30 +53,65 @@ export function calculateFuelMoisture(
   // 1-hour fuel moisture = EMC directly
   const oneHour = Math.max(1, Math.min(35, emc));
 
-  // 10-hour: decay factor 0.8 simulates drying from initial saturation
-  const tenHour = Math.max(1, Math.min(35, emc + (25 - emc) * Math.pow(0.8, daysSinceRain)));
-
-  // 100-hour: slower decay (0.95) for larger diameter fuels
-  const hundredHour = Math.max(1, Math.min(35, emc + (40 - emc) * Math.pow(0.95, daysSinceRain)));
+  // 10- and 100-hour: a fuel closes 63% of the gap to equilibrium per timelag
+  // (the definition of the 10-h and 100-h classes). They start wet at 25% and
+  // 40% on the day of rain. Estimates: real EMC varies through the day.
+  const hours = 24 * Math.max(0, daysSinceRain);
+  const dryDown = (start: number, timelagHours: number) =>
+    Math.max(1, Math.min(35, emc + (start - emc) * Math.exp(-hours / timelagHours)));
+  const tenHour = dryDown(25, 10);
+  const hundredHour = dryDown(40, 100);
 
   return { oneHour, tenHour, hundredHour };
 }
 
+// NWCG Fireline Handbook, Appendix B, Table 12 "Probability of Ignition".
+// Columns: fine dead fuel moisture 2-17%. Rows, hottest first: 110+, 100-109,
+// 90-99, 80-89, 70-79, 60-69, 50-59, 40-49, 30-39 F.
+const IGNITION_UNSHADED = [
+  [100, 100, 80, 70, 60, 60, 50, 40, 40, 30, 30, 20, 20, 20, 20, 10],
+  [100, 90, 80, 70, 60, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10],
+  [100, 90, 80, 70, 60, 50, 40, 40, 30, 30, 30, 20, 20, 20, 10, 10],
+  [100, 90, 80, 70, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10],
+  [100, 80, 70, 60, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10],
+  [90, 80, 70, 60, 50, 50, 40, 30, 30, 20, 20, 20, 20, 10, 10, 10],
+  [90, 80, 70, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10, 10],
+  [90, 80, 70, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10, 10],
+  [80, 70, 60, 50, 50, 40, 30, 30, 20, 20, 20, 10, 10, 10, 10, 10],
+];
+const IGNITION_SHADED = [
+  [100, 90, 80, 70, 60, 50, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10],
+  [100, 90, 80, 70, 60, 50, 50, 40, 30, 30, 30, 20, 20, 20, 10, 10],
+  [100, 90, 80, 70, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10],
+  [100, 80, 70, 60, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10],
+  [90, 80, 70, 60, 50, 50, 40, 30, 30, 30, 20, 20, 20, 10, 10, 10],
+  [90, 80, 70, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10, 10],
+  [90, 80, 70, 60, 50, 40, 40, 30, 30, 20, 20, 20, 10, 10, 10, 10],
+  [90, 80, 60, 50, 50, 40, 30, 30, 30, 20, 20, 20, 10, 10, 10, 10],
+  [80, 80, 60, 50, 50, 40, 30, 30, 20, 20, 20, 10, 10, 10, 10, 10],
+];
+
 /**
- * Calculate ignition probability based on NFDRS
+ * Probability of ignition (%) from the NWCG table. Cloud cover stands in for
+ * shading (canopy shade isn't known); missing cloud cover reads as unshaded,
+ * the higher side. Moisture outside 2-17% uses the end column, so 10 means
+ * "10 or less".
  */
 export function calculateIgnitionProbability(
-  _temp: number,
-  _humidity: number,
-  fuelMoisture1hr: number
+  tempF: number,
+  fuelMoisture1hr: number,
+  skyCoverPct: number | null
 ): number {
-  const prob = 100 - fuelMoisture1hr * 2.5;
-  return Math.max(0, Math.min(100, prob));
+  const table = skyCoverPct !== null && skyCoverPct > 50 ? IGNITION_SHADED : IGNITION_UNSHADED;
+  const row = 11 - Math.max(3, Math.min(11, Math.floor(tempF / 10)));
+  const col = Math.max(2, Math.min(17, Math.round(fuelMoisture1hr))) - 2;
+  return table[row][col];
 }
 
 /**
- * Smoke dispersion category from the raw Ventilation Index, using the
- * Southern Forestry Smoke Management Guidebook thresholds. Diurnal
+ * Smoke dispersion category from the raw Ventilation Index (ft x mph). The
+ * 10,000/20,000/40,000/60,000 bands are this app's own scale, not the category
+ * days published by other states. Diurnal
  * stability is already reflected in the NWS mixing height forecast
  * (which collapses at night), and is modeled rigorously by the Lavdas
  * ADI in dispersion.ts — no ad-hoc time-of-day multiplier here.

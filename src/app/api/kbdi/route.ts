@@ -14,7 +14,9 @@ import { rateLimit } from '@/lib/rate-limit';
 //
 // where Q = yesterday's KBDI reduced by today's net rainfall
 // (amount in excess of 0.20 in, withheld once per rain event),
-// T = daily max temp (F), R = mean annual rainfall (in).
+// T = daily max temp (F), R = mean annual rainfall (in): the PRISM
+// 1991-2020 normal. Using the last 365 days instead would read low
+// in exactly the dry years when the index matters most.
 //
 // Daily temperature and precipitation come from NOAA/RCC ACIS
 // (PRISM grid). The index is initialized at 0 in midwinter ~18
@@ -51,6 +53,7 @@ export async function GET(request: NextRequest) {
   const edate = now.toISOString().split('T')[0];
 
   try {
+    const normalRequest = fetchAnnualNormal(`${lonR},${latR}`);
     const res = await fetch(ACIS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -90,10 +93,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Insufficient climate history for KBDI' }, { status: 502 });
     }
 
-    // Mean annual rainfall R from the trailing 365 days of data
+    // Mean annual rainfall R: the 30-year normal, or the trailing 365 days if
+    // that can't be read (reported as such)
+    const normal = await normalRequest;
     const last365 = days.slice(-365);
-    const annualRain = last365.reduce((s, d) => s + d.pcpn, 0);
-    const R = Math.max(10, annualRain * (365 / last365.length));
+    const recent = last365.reduce((s, d) => s + d.pcpn, 0) * (365 / last365.length);
+    const R = Math.max(10, normal ?? recent);
 
     let q = 0; // KBDI, in hundredths of an inch (0-800)
     let eventRain = 0; // accumulated rain within the current wet spell
@@ -152,6 +157,7 @@ export async function GET(request: NextRequest) {
         description,
         asOfDate: lastDate,
         annualRainfallIn: Math.round(R * 10) / 10,
+        rainfallBasis: normal === null ? 'last 365 days' : '1991-2020 normal',
         source: 'Computed from NOAA/RCC ACIS (PRISM) daily data per Keetch & Byram (1968), Alexander (1990) correction',
       },
       { headers: { 'Cache-Control': 'public, s-maxage=21600, stale-while-revalidate=3600' } }
@@ -159,5 +165,25 @@ export async function GET(request: NextRequest) {
   } catch (err) {
     console.error('KBDI API error:', err);
     return NextResponse.json({ error: 'KBDI computation failed' }, { status: 500 });
+  }
+}
+
+/** Mean annual rainfall 1991-2020 (inches) from PRISM yearly totals, or null */
+async function fetchAnnualNormal(loc: string): Promise<number | null> {
+  try {
+    const res = await fetch(ACIS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loc, sdate: '1991', edate: '2020', grid: '21', elems: [{ name: 'yly_pcpn' }] }),
+      next: { revalidate: 30 * 86400 }, // a fixed 30-year period
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const rows: Array<[string, unknown]> = (await res.json()).data ?? [];
+    const totals = rows.map(([, v]) => v).filter((v): v is number => typeof v === 'number' && v > 0);
+    // Don't call a handful of years a normal
+    return totals.length >= 25 ? totals.reduce((a, b) => a + b, 0) / totals.length : null;
+  } catch {
+    return null;
   }
 }

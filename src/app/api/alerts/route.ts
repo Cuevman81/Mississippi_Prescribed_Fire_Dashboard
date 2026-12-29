@@ -35,12 +35,6 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // Get forecast zone for alert checking
-    const pointRes = await fetch(
-      `https://api.weather.gov/points/${latNum.toFixed(4)},${lonNum.toFixed(4)}`,
-      { headers: NWS_HEADERS, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }
-    );
-
     // True only when NWS actually answered the active-alerts query. The client
     // must not read an empty list as "no alerts" when the check failed.
     let alertsAvailable = false;
@@ -49,48 +43,42 @@ export async function GET(request: NextRequest) {
     let zoneForecast = '';
     let burnBanInfo = '';
 
-    if (pointRes.ok) {
-      const pointData = await pointRes.json();
-      const forecastZone = pointData.properties?.forecastZone;
+    // Ask by point, which matches public, fire weather and county zones alike.
+    // Red Flag Warnings are issued by fire weather zone, and in Hancock,
+    // Harrison and Jackson counties those numbers differ from the public
+    // forecast zones, so a public-zone query never returned them.
+    const alertsRes = await fetch(
+      `https://api.weather.gov/alerts/active?point=${latNum.toFixed(4)},${lonNum.toFixed(4)}`,
+      { headers: NWS_HEADERS, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }
+    );
 
-      if (forecastZone) {
-        const zoneId = forecastZone.split('/').pop();
-
-        // Fetch active alerts for this zone
-        const alertsRes = await fetch(
-          `https://api.weather.gov/alerts/active/zone/${zoneId}`,
-          { headers: NWS_HEADERS, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }
-        );
-
-        if (alertsRes.ok) {
-          const alertsData = await alertsRes.json();
-          alerts = (alertsData.features || [])
-            .filter((f: { properties: { event?: string } }) => {
-              const event = f.properties?.event ?? '';
-              if (ALWAYS_SHOW.has(event)) return true;
-              const evt = event.toLowerCase();
-              return (
-                evt.includes('red flag') ||
-                evt.includes('fire weather') ||
-                evt.includes('wind') ||
-                evt.includes('heat') ||
-                evt.includes('air quality')
-              );
-            })
-            .map((f: { properties: Record<string, unknown> }) => ({
-              event: f.properties.event,
-              headline: f.properties.headline,
-              description: f.properties.description,
-              severity: f.properties.severity,
-              onset: f.properties.onset,
-              expires: f.properties.expires,
-              // When the hazard itself ends; `expires` is only when this
-              // message lapses and can be earlier
-              ends: f.properties.ends ?? null,
-            }));
-          alertsAvailable = true;
-        }
-      }
+    const alertsData = alertsRes.ok ? await alertsRes.json() : null;
+    if (Array.isArray(alertsData?.features)) {
+      alerts = alertsData.features
+        .filter((f: { properties: { event?: string } }) => {
+          const event = f.properties?.event ?? '';
+          if (ALWAYS_SHOW.has(event)) return true;
+          const evt = event.toLowerCase();
+          return (
+            evt.includes('red flag') ||
+            evt.includes('fire weather') ||
+            evt.includes('wind') ||
+            evt.includes('heat') ||
+            evt.includes('air quality')
+          );
+        })
+        .map((f: { properties: Record<string, unknown> }) => ({
+          event: f.properties.event,
+          headline: f.properties.headline,
+          description: f.properties.description,
+          severity: f.properties.severity,
+          onset: f.properties.onset,
+          expires: f.properties.expires,
+          // When the hazard itself ends; `expires` is only when this
+          // message lapses and can be earlier
+          ends: f.properties.ends ?? null,
+        }));
+      alertsAvailable = true;
     }
 
     // Get fire weather discussion (FWF product)

@@ -10,36 +10,53 @@ export interface HourlyForecast {
   temp: number; // °F
   humidity: number; // %
   windSpeed: number; // mph
-  windGust: number; // mph
-  windDirection: number; // degrees
+  // null in any field below means NWS gave no value for that hour. It is never
+  // filled in: a guessed mixing height once produced a false "Within Prescription"
+  windGust: number | null; // mph
+  windDirection: number | null; // degrees
   windDirectionCardinal: string;
-  skyCover: number; // %
+  skyCover: number | null; // %
   skyCoverAbbr: string;
   weatherCode: string;
   weatherAbbr: string;
-  mixingHeight: number; // ft
-  transportWindSpeed: number; // mph
-  transportWindSpeedMs: number; // m/s
-  transportWindDirection: number; // degrees
+  thunder: ThunderRisk;
+  rainLikely: boolean; // NWS words the hour "likely" or stronger
+  mixingHeight: number | null; // ft
+  transportWindSpeed: number | null; // mph
+  transportWindSpeedMs: number | null; // m/s
+  transportWindDirection: number | null; // degrees
   transportWindDirectionCardinal: string;
-  hainesIndex: number;
-  precipChance: number; // %
-  ventilationIndex: number;
+  hainesIndex: number | null;
+  precipChance: number | null; // %
+  ventilationIndex: number | null;
+  mfcPermit: MFCPermitCheck;
   ffwi: number; // Fosberg Fire Weather Index (0-100)
   fuelMoisture1hr: number; // %
   fuelMoisture10hr: number; // %
   fuelMoisture100hr: number; // %
   dispersionCategory: string;
   dispersionDescription: string;
-  stabilityClass: number; // Turner class 1-7
-  adi: number; // Lavdas Atmospheric Dispersion Index
+  stabilityClass: number | null; // Turner class 1-7
+  adi: number | null; // Lavdas Atmospheric Dispersion Index
   adiCategory: string;
-  lvori: number; // Low Visibility Occurrence Risk Index 1-10
+  lvori: number | null; // Low Visibility Occurrence Risk Index 1-10
   isDay: boolean;
   burnQuality: string;
-  burnScore: number;
-  ignitionProbability: number; // %
+  burnScore: number | null;
+  ignitionProbability: number; // %, NWCG table (steps of 10; 10 means 10 or less)
 }
+
+/** 'slight' = slight chance / isolated only; 'unknown' = NWS gave no weather for the hour */
+export type ThunderRisk = 'none' | 'slight' | 'yes' | 'unknown';
+
+/** MFC daytime smoke-permit minimums (see mfc-criteria.ts) */
+export type MFCPermitCheck =
+  | 'met'
+  | 'borderline' // meets the 3.5 m/s on MFC's plan form, not the 4 m/s in its guidelines
+  | 'not-met'
+  | 'night' // the daytime minimums don't apply; MFC uses the Stagnation Index
+  | 'unknown' // mixing height or transport wind missing
+  | 'n/a'; // outside Mississippi
 
 export interface ForecastResult {
   forecast: HourlyForecast[];
@@ -78,13 +95,15 @@ export interface StationObservation {
   stationName: string;
   lat: number;
   lon: number;
-  temp: number; // °F
-  humidity: number; // %
-  windSpeed: number; // mph
-  windDirection: number;
+  temp: number | null; // °F
+  humidity: number | null; // %
+  windSpeed: number | null; // mph
+  windDirection: number | null;
   windDirectionCardinal: string;
-  windGust: number; // mph
-  visibility: number; // miles
+  windGust: number | null; // mph
+  visibility: number | null; // miles
+  /** METAR present-weather codes, e.g. "-RA" or "TSRA" */
+  weatherCodes?: string;
   time: string;
   distanceMiles: number;
 }
@@ -184,6 +203,8 @@ export interface HMSData {
   totalFires?: number;
   /** Set when the day's HMS fire file is missing or unreadable */
   error?: string;
+  /** Set when the day's HMS smoke file is missing or unreadable */
+  smokeError?: string;
 }
 
 // --- MFC Permits ---
@@ -193,12 +214,12 @@ export interface MFCPermit {
   permitDate: string;
   county: string;
   windDirection: string;
-  windSpeed: number;
-  mixingHeight: number;
+  windSpeed: number | null; // transport wind, mph (MFC records m/s)
+  mixingHeight: number | null; // ft (MFC records metres)
   burnAcresEstimate: number;
   longitude: number;
   latitude: number;
-  ventilationIndex: number;
+  ventilationIndex: number | null;
   dispersionQuality: string;
   windDeg: number | null;
   year: number;
@@ -252,6 +273,7 @@ export interface PrescriptionParams {
   humidityMax: number;
   windSpeedMin: number;
   windSpeedMax: number;
+  windGustMax: number;
   tempMin: number;
   tempMax: number;
   minVentilationIndex: number;
@@ -302,6 +324,8 @@ export interface KBDIData {
   description: string;
   asOfDate: string;
   annualRainfallIn: number;
+  /** '30-year normal', or 'last 365 days' when the normal could not be read */
+  rainfallBasis?: string;
   source: string;
 }
 

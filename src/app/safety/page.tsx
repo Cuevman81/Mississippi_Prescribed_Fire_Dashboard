@@ -151,7 +151,7 @@ export default function SafetyPage() {
               { term: 'KBDI (Keetch-Byram)', desc: 'Cumulative drought index (0-800) computed from observed daily rainfall and temperature. 600+ = severe drought, deep duff consumption likely.' },
               { term: 'Fosberg FWI', desc: 'Instantaneous fire-weather severity from temperature, humidity, and wind (0-100). 50+ = significant fire weather.' },
               { term: '1-Hr Fuel Moisture', desc: 'Moisture in fine dead fuels (Simard EMC). Southern Rx guides recommend 7-20%; below ~6% expect spotting and erratic behavior.' },
-              { term: 'Haines Index', desc: 'Atmosphere stability and moisture indicator (2-6). ≥5 = elevated large fire potential.' },
+              { term: 'Haines Index', desc: 'Atmosphere stability and moisture indicator (2-6). ≥5 = elevated large fire potential. Shown only where NWS supplies it; the Mississippi offices do not.' },
               { term: 'Mixing Height', desc: 'Height of convective boundary layer. Higher = better smoke dispersal.' },
               { term: 'Transport Wind', desc: 'Wind speed through mixing layer. Determines how fast smoke moves away from source. Note: NWS surface winds are 10-m (~33 ft) values; southern Rx guides reference 20-ft winds, which read slightly lower.' },
             ].map((item) => (

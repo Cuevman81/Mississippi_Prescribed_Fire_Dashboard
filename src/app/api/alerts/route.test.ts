@@ -7,17 +7,18 @@ let ip = 1;
 const req = () =>
   new NextRequest('http://localhost/api/alerts?lat=32.2988&lon=-90.1848', { headers: { 'x-forwarded-for': `10.0.1.${ip++}` } });
 
-const POINT = { properties: { forecastZone: 'https://api.weather.gov/zones/forecast/MSZ052' } };
 const feature = (event: string) => ({ properties: { event, headline: `${event} test`, description: '', severity: 'Severe', onset: '', expires: '' } });
 
-/** Stub NWS: `points` and `alerts` are a response body, an HTTP status, or 'throw'. */
-function nws({ points = POINT as unknown, alerts = { features: [] } as unknown }) {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const pick = String(url).includes('/points/') ? points : alerts;
-    if (pick === 'throw') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    if (typeof pick === 'number') return new Response('{}', { status: pick });
-    return new Response(JSON.stringify(pick), { status: 200 });
-  }));
+/** Stub NWS: `alerts` is a response body, an HTTP status, or 'throw'. */
+function nws({ alerts = { features: [] } as unknown }) {
+  const mock = vi.fn(async (url: string | URL) => {
+    void url;
+    if (alerts === 'throw') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    if (typeof alerts === 'number') return new Response('{}', { status: alerts });
+    return new Response(JSON.stringify(alerts), { status: 200 });
+  });
+  vi.stubGlobal('fetch', mock);
+  return mock;
 }
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,6 +48,20 @@ describe('burn-veto alerts reach the browser', () => {
   });
 });
 
+describe('coastal counties', () => {
+  // Hancock, Harrison and Jackson: public zones MSZ083-088, fire weather zones
+  // MSZ080-082. Red Flag Warnings are issued by fire zone, so asking by the
+  // public zone returned nothing while a warning was in effect.
+  it('REGRESSION: asks by point, never by public forecast zone', async () => {
+    const mock = nws({ alerts: { features: [feature('Red Flag Warning')] } });
+    const gulfport = new NextRequest('http://localhost/api/alerts?lat=30.3674&lon=-89.0928', { headers: { 'x-forwarded-for': '10.0.2.1' } });
+    const body = await (await GET(gulfport)).json();
+    expect(body.alerts[0].event).toBe('Red Flag Warning');
+    const urls = mock.mock.calls.map(([u]) => String(u));
+    expect(urls).toEqual(['https://api.weather.gov/alerts/active?point=30.3674,-89.0928']);
+  });
+});
+
 describe('an NWS outage is not reported as "no alerts"', () => {
   it('quiet day: alertsAvailable is true', async () => {
     nws({});
@@ -60,14 +75,14 @@ describe('an NWS outage is not reported as "no alerts"', () => {
     expect(body).toMatchObject({ alerts: [], alertsAvailable: false });
   });
 
-  it('points call fails: alertsAvailable is false', async () => {
-    nws({ points: 503 });
+  it('a 200 answer that is not an alert list: alertsAvailable is false', async () => {
+    nws({ alerts: { title: 'Unexpected Problem' } });
     const body = await (await GET(req())).json();
-    expect(body.alertsAvailable).toBe(false);
+    expect(body).toMatchObject({ alerts: [], alertsAvailable: false });
   });
 
   it('upstream timeout: 500 with alertsAvailable false', async () => {
-    nws({ points: 'throw' });
+    nws({ alerts: 'throw' });
     const res = await GET(req());
     expect(res.status).toBe(500);
     expect((await res.json()).alertsAvailable).toBe(false);

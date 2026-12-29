@@ -10,7 +10,7 @@ import {
 } from './dispersion';
 
 describe('atmosphericDispersionIndex — Lavdas (1986) official test vectors', () => {
-  // All 27 published test cases from Table 5 of USDA Forest Service
+  // 25 of the published test cases from Table 5 of USDA Forest Service
   // Research Paper SE-256. IDYNT 1 = day, 2 = night.
   // [isDay, stability, mixingHeightM, transportWindMs, expectedDI]
   const vectors: Array<[number, number, number, number, number]> = [

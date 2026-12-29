@@ -39,7 +39,7 @@ export default function PermitMaps({ permits, type }: Props) {
         const markerKey = `${type}-${p.objectId}`;
 
         // Smoke type: render arrow markers
-        if (type === 'smoke' && p.windDeg != null && p.windSpeed > 0) {
+        if (type === 'smoke' && p.windDeg != null && p.windSpeed !== null) {
           return (
             <WindArrowMarker
               key={markerKey}
@@ -175,9 +175,9 @@ function PermitPopup({ permit: p }: { permit: MFCPermit }) {
       {p.dayNight && <p><span className="text-slate-500">Burn:</span> {p.dayNight}</p>}
       {p.certBurnManager && <p><span className="text-slate-500">Cert. Mgr:</span> {p.certBurnManager}</p>}
       <hr className="my-1 border-slate-200" />
-      <p><span className="text-slate-500">Wind:</span> {p.windDirection} @ {p.windSpeed} mph</p>
-      <p><span className="text-slate-500">Mix Ht:</span> {p.mixingHeight} ft</p>
-      <p><span className="text-slate-500">VI:</span> {p.ventilationIndex.toLocaleString()}</p>
+      <p><span className="text-slate-500">Transport wind:</span> {p.windDirection} {p.windSpeed === null ? 'not recorded' : `@ ${p.windSpeed} mph`}</p>
+      <p><span className="text-slate-500">Mix Ht:</span> {p.mixingHeight === null ? 'not recorded' : `${p.mixingHeight.toLocaleString()} ft`}</p>
+      <p><span className="text-slate-500">VI:</span> {p.ventilationIndex?.toLocaleString() ?? 'not recorded'}</p>
       <p className="font-semibold mt-1">{p.dispersionQuality}</p>
     </div>
   );

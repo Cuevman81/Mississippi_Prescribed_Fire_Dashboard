@@ -65,6 +65,8 @@ function formatStationData(obs: Record<string, unknown>): Record<string, unknown
     windDirection: obs.drct,
     windGust: windGustKnots != null ? Math.round(windGustKnots * 1.15078 * 10) / 10 : null,
     visibility: obs.vsby,
+    // METAR present weather, e.g. "-RA" or "TSRA"
+    weatherCodes: Array.isArray(obs.wxcodes) ? obs.wxcodes.join(' ') : obs.wxcodes ?? '',
     time: obs.local_valid,
     rawTime: utcValid,
   };

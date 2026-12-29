@@ -4,15 +4,16 @@ import { useDashboard } from '@/lib/dashboard-context';
 import { getBurnQualityColor, CRITICAL_FIRE_ALERTS } from '@/lib/constants';
 import { Flame, MapPin, Wind, Thermometer, Droplets, ArrowUpDown, AlertTriangle, Ban } from 'lucide-react';
 import { EXEMPTION_LABELS, formatBanTime } from '@/lib/burn-bans';
-import { useEffect } from 'react';
+import { describeMFCPermit } from '@/lib/burn-status';
+import { hourBlockers } from '@/lib/burn-windows';
+import { placeLabel } from '@/lib/utils';
+import { useBurnStatus, useWindowRestrictions } from '@/components/dashboard/WindowRestrictions';
 
 export default function PrintPlanPage() {
   const { location, forecast, currentForecastIdx, prescription, stationObservation, alerts, alertsAvailable, burnBans, burnBanStatus, timezone } = useDashboard();
 
-  useEffect(() => {
-    // Optional: automatically trigger print dialog
-    // window.print();
-  }, []);
+  const status = useBurnStatus();
+  const restrictions = useWindowRestrictions();
 
   if (!location || !forecast.length) {
     return (
@@ -23,6 +24,7 @@ export default function PrintPlanPage() {
   }
 
   const now = forecast[currentForecastIdx];
+  const mfc = describeMFCPermit(now);
   // Dates and times on the plan are in the burn location's time zone
   const today = new Date().toLocaleDateString('en-US', {
     timeZone: timezone,
@@ -33,16 +35,16 @@ export default function PrintPlanPage() {
   });
 
   return (
-    <div className="max-w-4xl mx-auto p-8 bg-white text-slate-900 print:p-0">
+    <div className="max-w-4xl mx-auto p-4 sm:p-8 bg-white text-slate-900 print:p-0">
       {/* Header */}
-      <div className="flex justify-between items-start border-b-2 border-slate-900 pb-4 mb-6">
+      <div className="flex flex-col sm:flex-row print:flex-row gap-2 justify-between items-start border-b-2 border-slate-900 pb-4 mb-6">
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-2">
             <Flame className="text-orange-600" /> Prescribed Fire Burn Plan
           </h1>
           <p className="text-slate-500 mt-1">Operational Weather Summary</p>
         </div>
-        <div className="text-right text-sm">
+        <div className="sm:text-right print:text-right text-sm">
           <p className="font-bold">{today}</p>
           <p>Generated at: {new Date().toLocaleTimeString('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>
         </div>
@@ -124,14 +126,34 @@ export default function PrintPlanPage() {
         </div>
       )}
 
+      {/* Same decision as the dashboard's status card */}
+      <div className={`mb-6 p-4 rounded-lg border-2 ${
+        status.level === 'veto' ? 'bg-red-50 border-red-600' : status.level === 'caution' ? 'bg-amber-50 border-amber-500' : 'bg-green-50 border-green-600'
+      }`}>
+        <h2 className="font-bold text-lg uppercase tracking-tight">
+          {status.level === 'veto' ? 'Burn vetoed / restricted' : status.level === 'caution' ? 'Not within prescription' : 'Within prescription'} at time of printing
+        </h2>
+        {status.reasons.length > 0 && (
+          <ul className="mt-1 text-sm font-semibold list-disc pl-5">
+            {status.reasons.map((r) => <li key={r}>{r}</li>)}
+          </ul>
+        )}
+        {status.notes.length > 0 && (
+          <ul className="mt-1 text-xs list-disc pl-5">
+            {status.notes.map((n) => <li key={n}>{n}</li>)}
+          </ul>
+        )}
+        {mfc && <p className="mt-2 text-xs"><b>MFC day-permit minimums (forecast): {mfc.label}.</b> {mfc.detail}</p>}
+      </div>
+
       {/* Location & Conditions Grid */}
-      <div className="grid grid-cols-2 gap-8 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-8 mb-8">
         <section>
           <h2 className="text-lg font-bold uppercase tracking-wider text-slate-700 mb-3 border-b pb-1 flex items-center gap-2">
             <MapPin size={18} /> Location
           </h2>
           <div className="space-y-1">
-            <p className="text-xl font-bold">{location.city}, {location.state}</p>
+            <p className="text-xl font-bold">{placeLabel(location)}</p>
             <p className="text-sm">{location.displayName}</p>
             <p className="text-sm text-slate-500">Coords: {location.lat.toFixed(4)}, {location.lon.toFixed(4)}</p>
           </div>
@@ -139,9 +161,18 @@ export default function PrintPlanPage() {
           <div className="mt-4 p-3 bg-slate-50 rounded border text-sm">
             <h3 className="font-bold mb-1">Nearest Station:</h3>
             {stationObservation ? (
-              <p>{stationObservation.stationName} ({stationObservation.distanceMiles} mi)</p>
+              <>
+                <p>{stationObservation.stationName} ({stationObservation.distanceMiles} mi)</p>
+                <p className="mt-1">
+                  {new Date(stationObservation.time).toLocaleTimeString('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}:{' '}
+                  {stationObservation.temp === null ? 'temp n/a' : `${Math.round(stationObservation.temp)}°F`},{' '}
+                  {stationObservation.humidity === null ? 'RH n/a' : `${Math.round(stationObservation.humidity)}% RH`},{' '}
+                  {stationObservation.windSpeed === null ? 'wind n/a' : `wind ${stationObservation.windDirectionCardinal} ${Math.round(stationObservation.windSpeed)} mph`}
+                  {stationObservation.windGust !== null && ` gusting ${Math.round(stationObservation.windGust)}`}
+                </p>
+              </>
             ) : (
-              <p>NWS Grid Point Data</p>
+              <p>No reading from the last 2 hours</p>
             )}
           </div>
         </section>
@@ -160,6 +191,9 @@ export default function PrintPlanPage() {
             <div className="font-medium">Wind Range:</div>
             <div>{prescription.windSpeedMin} - {prescription.windSpeedMax} mph</div>
             
+            <div className="font-medium">Max Gusts:</div>
+            <div>{prescription.windGustMax} mph</div>
+
             <div className="font-medium">Min VI:</div>
             <div>{prescription.minVentilationIndex.toLocaleString()}</div>
 
@@ -177,7 +211,7 @@ export default function PrintPlanPage() {
         <h2 className="text-lg font-bold uppercase tracking-wider text-slate-700 mb-3 border-b pb-1">
           Current Forecasted Conditions
         </h2>
-        <div className="grid grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-4">
           <div className="p-4 border rounded text-center">
             <Thermometer className="mx-auto mb-1 text-slate-400" size={20} />
             <p className="text-xs uppercase font-bold text-slate-500">Temp</p>
@@ -196,7 +230,7 @@ export default function PrintPlanPage() {
           <div className="p-4 border rounded text-center">
             <ArrowUpDown className="mx-auto mb-1 text-slate-400" size={20} />
             <p className="text-xs uppercase font-bold text-slate-500">Vent Index</p>
-            <p className="text-2xl font-bold">{now.ventilationIndex.toLocaleString()}</p>
+            <p className="text-2xl font-bold">{now.ventilationIndex?.toLocaleString() ?? 'n/a'}</p>
           </div>
         </div>
       </section>
@@ -206,6 +240,7 @@ export default function PrintPlanPage() {
         <h2 className="text-lg font-bold uppercase tracking-wider text-slate-700 mb-3 border-b pb-1">
           12-Hour Hourly Outlook
         </h2>
+        <div className="overflow-x-auto">
         <table className="w-full text-sm border-collapse">
           <thead>
             <tr className="bg-slate-100">
@@ -214,11 +249,13 @@ export default function PrintPlanPage() {
               <th className="border p-2 text-center">RH</th>
               <th className="border p-2 text-center">Wind</th>
               <th className="border p-2 text-center">Dispersion</th>
-              <th className="border p-2 text-center">Burn Quality</th>
+              <th className="border p-2 text-center">Burn Score</th>
             </tr>
           </thead>
           <tbody>
-            {forecast.slice(currentForecastIdx, currentForecastIdx + 12).map((h, i) => (
+            {forecast.slice(currentForecastIdx, currentForecastIdx + 12).map((h, i) => {
+              const blockers = hourBlockers(h, prescription, restrictions);
+              return (
               <tr key={i}>
                 <td className="border p-2 font-medium">
                   {new Date(h.time).toLocaleTimeString('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit' })}
@@ -227,13 +264,19 @@ export default function PrintPlanPage() {
                 <td className="border p-2 text-center">{h.humidity}%</td>
                 <td className="border p-2 text-center">{h.windDirectionCardinal} {h.windSpeed} mph</td>
                 <td className="border p-2 text-center text-xs">{h.dispersionCategory}</td>
-                <td className="border p-2 text-center font-bold" style={{ color: getBurnQualityColor(h.burnScore) }}>
-                  {h.burnQuality}
+                <td className="border p-2 text-center font-bold" style={{ color: blockers.length ? '#475569' : getBurnQualityColor(h.burnScore) }}>
+                  {blockers.length > 0 && '× '}{h.burnQuality}
+                  {blockers.length > 0 && <span className="block text-[10px] font-normal">{blockers.join(', ')}</span>}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
+        </div>
+        <p className="mt-1 text-[10px] text-slate-500">
+          The score uses fixed general thresholds, not the prescription above. &times; marks an hour that is ruled out, with the reasons.
+        </p>
       </section>
 
       {/* Smoke Management */}
@@ -241,19 +284,19 @@ export default function PrintPlanPage() {
         <h2 className="text-lg font-bold uppercase tracking-wider text-slate-700 mb-3 border-b pb-1">
           Smoke Management & Fire Behavior
         </h2>
-        <div className="grid grid-cols-2 gap-4 text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-4 text-sm">
           <div className="p-3 border rounded">
             <p className="font-bold mb-1">Smoke Dispersion:</p>
             <p>{now.dispersionDescription}</p>
-            <p className="mt-2 text-xs">Mixing Height: {now.mixingHeight.toLocaleString()} ft</p>
-            <p className="text-xs">Transport Wind: {now.transportWindDirectionCardinal} {now.transportWindSpeed} mph</p>
+            <p className="mt-2 text-xs">Mixing Height: {now.mixingHeight === null ? 'not available' : `${now.mixingHeight.toLocaleString()} ft`}</p>
+            <p className="text-xs">Transport Wind: {now.transportWindSpeed === null ? 'not available' : `${now.transportWindDirectionCardinal} ${now.transportWindSpeed} mph`}</p>
           </div>
           <div className="p-3 border rounded">
             <p className="font-bold mb-1">Fire Indices:</p>
-            <p>Probability of Ignition: {now.ignitionProbability}%</p>
+            <p>Probability of Ignition (NWCG table): {now.ignitionProbability <= 10 && '≤'}{now.ignitionProbability}%</p>
             <p>1-Hour Fuel Moisture: {now.fuelMoisture1hr}%</p>
-            <p>10-Hour Fuel Moisture: {now.fuelMoisture10hr}%</p>
-            <p>Haines Index: {now.hainesIndex}</p>
+            <p>10-Hour Fuel Moisture (estimate): {now.fuelMoisture10hr}%</p>
+            {now.hainesIndex !== null && <p>Haines Index: {now.hainesIndex}</p>}
           </div>
         </div>
       </section>

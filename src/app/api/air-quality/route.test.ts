@@ -107,3 +107,25 @@ describe('AQI forecast (AirNow 2026-09-30 migration)', () => {
     expect(data[1]).toMatchObject({ dateForecast: '2026-09-23', aqi: -1, category: { number: 1, name: 'Good' } });
   });
 });
+
+describe('AirNow errors sent as HTTP 200', () => {
+  const error = (Message: string) => [{ WebServiceError: [{ Message }] }];
+
+  it('reads "no current forecasts" (Mississippi, Nov-Feb) as an empty answer', async () => {
+    for (const body of [error('There are no current forecasts available.'), { WebServiceError: [{ Message: 'There are no current forecasts available.' }] }, []]) {
+      upstream(body);
+      const res = await GET(req('type=forecast&lat=32.3&lon=-90.18'));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual([]);
+    }
+  });
+
+  it('reports a bad key or used-up quota as a failure, not as no data', async () => {
+    for (const type of ['current', 'forecast', 'monitors']) {
+      for (const message of ['Invalid API key', 'Web service request limit exceeded']) {
+        upstream(error(message));
+        expect((await GET(req(`type=${type}&lat=32.3&lon=-90.18`))).status).toBe(500);
+      }
+    }
+  });
+});

@@ -35,7 +35,10 @@ export async function GET(request: NextRequest) {
       }
 
       const data = await res.json();
-      return NextResponse.json(data);
+      if (!data?.display_name) {
+        return NextResponse.json({ error: 'No place found at this point' }, { status: 404 });
+      }
+      return NextResponse.json({ ...toPlace(data), lat: latNum, lon: lonNum });
     } catch {
       return NextResponse.json({ error: 'Reverse geocoding service unavailable' }, { status: 500 });
     }
@@ -64,21 +67,26 @@ export async function GET(request: NextRequest) {
 
     const data = await res.json();
 
-    const results = data.map((item: Record<string, unknown>) => ({
-      lat: parseFloat(item.lat as string),
-      lon: parseFloat(item.lon as string),
-      displayName: item.display_name,
-      city: (item.address as Record<string, string>)?.city ||
-            (item.address as Record<string, string>)?.town ||
-            (item.address as Record<string, string>)?.village || '',
-      state: (item.address as Record<string, string>)?.state || '',
-      stateAbbr: getStateAbbr((item.address as Record<string, string>)?.state || ''),
-    }));
+    const results = data.map(toPlace);
 
     return NextResponse.json(results);
   } catch {
     return NextResponse.json({ error: 'Geocoding service unavailable' }, { status: 500 });
   }
+}
+
+/** Nominatim result to our GeocodedLocation. Rural points have no city, so the county stands in. */
+function toPlace(item: Record<string, unknown>) {
+  const address = (item.address ?? {}) as Record<string, string>;
+  const state = address.state || '';
+  return {
+    lat: parseFloat(item.lat as string),
+    lon: parseFloat(item.lon as string),
+    displayName: item.display_name,
+    city: address.city || address.town || address.village || address.hamlet || address.county || '',
+    state,
+    stateAbbr: getStateAbbr(state),
+  };
 }
 
 function getStateAbbr(stateName: string): string {

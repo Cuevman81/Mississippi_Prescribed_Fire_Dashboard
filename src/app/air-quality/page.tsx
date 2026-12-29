@@ -4,14 +4,14 @@ import { useDashboard } from '@/lib/dashboard-context';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Loader2, Wind } from 'lucide-react';
 import { getAQIColor, getAQITextColor, getAQIRecommendation, shouldAvoidBurning } from '@/lib/aqi-utils';
-import { getTodayStr } from '@/lib/utils';
+import { getTodayStr, placeLabel } from '@/lib/utils';
 import dynamic from 'next/dynamic';
 import { useMemo } from 'react';
 
 const MonitorMap = dynamic(() => import('@/components/maps/MonitorMap'), { ssr: false });
 
 export default function AirQualityPage() {
-  const { currentAQI, aqiForecast, aqiMonitors, isLoading, aqiLoading, location, timezone } = useDashboard();
+  const { currentAQI, aqiForecast, aqiMonitors, isLoading, aqiLoading, aqiErrors, location, timezone } = useDashboard();
 
   // Separate forecasts by date. AirNow forecast dates are the reporting
   // area's local date; toISOString() is UTC, which is already "tomorrow"
@@ -50,8 +50,20 @@ export default function AirQualityPage() {
   const maxAQI = Math.max(...currentAQI.map((a) => a.aqi), 0);
   const burnAdvice = shouldAvoidBurning(maxAQI);
 
+  // Nov-Feb: MDEQ issues no forecast, so an empty answer is normal
+  const noForecastText = aqiLoading
+    ? 'Loading forecast…'
+    : aqiErrors.forecast
+      ? 'AirNow could not be reached, so the forecast is unknown.'
+      : 'No forecast issued. Mississippi forecasts run March through October.';
+
   return (
     <div className="space-y-4">
+      {aqiErrors.current && currentAQI.length > 0 && (
+        <p role="status" className="text-xs font-medium text-amber-700">
+          AirNow could not be reached on the last try. The readings below are from an earlier one.
+        </p>
+      )}
       {/* Burn advice banner */}
       {burnAdvice.avoid && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-3">
@@ -71,7 +83,7 @@ export default function AirQualityPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-sm font-medium text-slate-500">
-            Current Air Quality — {location.city}, {location.stateAbbr}
+            Current Air Quality — {placeLabel(location)}
           </CardTitle>
           {currentAQI.length > 0 && currentAQI[0].dateObserved && (
             <p className="text-[11px] text-slate-400 mt-1">
@@ -106,7 +118,11 @@ export default function AirQualityPage() {
         <CardContent>
           {currentAQI.length === 0 ? (
             <p className="text-sm text-slate-400">
-              {aqiLoading ? 'Loading current air quality from AirNow…' : 'No current AQI observations available.'}
+              {aqiLoading
+                ? 'Loading current air quality from AirNow…'
+                : aqiErrors.current
+                  ? 'AirNow could not be reached, so current air quality is unknown.'
+                  : 'AirNow has no current observations within 25 miles.'}
             </p>
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -142,7 +158,7 @@ export default function AirQualityPage() {
           </CardHeader>
           <CardContent>
             {todayForecast.length === 0 ? (
-              <p className="text-sm text-slate-400">{aqiLoading ? 'Loading forecast…' : 'No forecast available.'}</p>
+              <p className="text-sm text-slate-400">{noForecastText}</p>
             ) : (
               <div className="space-y-2">
                 {todayForecast.map((f, i) => (
@@ -156,7 +172,7 @@ export default function AirQualityPage() {
                   >
                     <span className="text-sm font-medium">{f.parameterName}</span>
                     <span className="text-sm">
-                      AQI {f.aqi} — {getCategoryName(f)}
+                      {f.aqi >= 0 && `AQI ${f.aqi} — `}{getCategoryName(f)}{f.actionDay && ' · Action Day'}
                     </span>
                   </div>
                 ))}
@@ -171,7 +187,7 @@ export default function AirQualityPage() {
           </CardHeader>
           <CardContent>
             {tomorrowForecast.length === 0 ? (
-              <p className="text-sm text-slate-400">{aqiLoading ? 'Loading forecast…' : 'No forecast available.'}</p>
+              <p className="text-sm text-slate-400">{noForecastText}</p>
             ) : (
               <div className="space-y-2">
                 {tomorrowForecast.map((f, i) => (
@@ -185,7 +201,7 @@ export default function AirQualityPage() {
                   >
                     <span className="text-sm font-medium">{f.parameterName}</span>
                     <span className="text-sm">
-                      AQI {f.aqi} — {getCategoryName(f)}
+                      {f.aqi >= 0 && `AQI ${f.aqi} — `}{getCategoryName(f)}{f.actionDay && ' · Action Day'}
                     </span>
                   </div>
                 ))}
@@ -211,7 +227,9 @@ export default function AirQualityPage() {
               </p>
             </>
           ) : (
-            <p className="text-sm text-slate-400">No monitor data available.</p>
+            <p className="text-sm text-slate-400">
+              {aqiErrors.monitors ? 'AirNow could not be reached, so monitor readings are unknown.' : 'No monitor data available.'}
+            </p>
           )}
         </CardContent>
       </Card>

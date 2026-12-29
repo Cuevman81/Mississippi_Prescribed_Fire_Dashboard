@@ -5,7 +5,7 @@ import { useDashboard } from '@/lib/dashboard-context';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Clock, CheckCircle } from 'lucide-react';
-import { rxViolations, vetoesForWindow } from '@/lib/burn-windows';
+import { findBurnWindows, rxViolations, vetoesForWindow } from '@/lib/burn-windows';
 import { useWindowRestrictions, WindowRestrictionsNotice, VetoedTag } from '@/components/dashboard/WindowRestrictions';
 import { getBurnQualityColor, getBurnQualityTextColor } from '@/lib/constants';
 import { formatNumber } from '@/lib/weather-utils';
@@ -15,7 +15,7 @@ export default function BurnWindowsPage() {
   const { forecast, currentForecastIdx, prescription, timezone, isLoading } = useDashboard();
   const restrictions = useWindowRestrictions();
   const [hoveredCell, setHoveredCell] = useState<{
-    day: string; hour: number; score: number; quality: string; reasons?: string[]; vetoes?: string[];
+    day: string; hour: number; score: number | null; quality: string; reasons?: string[]; vetoes?: string[];
   } | null>(null);
 
   // Helper: get local hour from ISO time string using the forecast timezone
@@ -44,56 +44,18 @@ export default function BurnWindowsPage() {
     [forecast, currentForecastIdx]
   );
 
-  const burnWindows = useMemo(() => {
-    if (!futureForecast.length) return [];
-
-    const windows: BurnWindow[] = [];
-
-    // Group by day, filter 10AM-4PM (local time)
-    const byDay = new Map<string, HourlyForecast[]>();
-    for (const h of futureForecast) {
+  // 10 AM to 4 PM: the last hour starts at 3 PM
+  const burnWindows = useMemo(
+    () => findBurnWindows(futureForecast, prescription, (h) => {
       const hour = getLocalHour(h.time);
-      if (hour < 10 || hour > 16) continue;
-
-      // Check if it meets prescription
-      if (rxViolations(h, prescription).length === 0) {
-        const dateKey = getLocalDateLabel(h.time);
-        if (!byDay.has(dateKey)) byDay.set(dateKey, []);
-        byDay.get(dateKey)!.push(h);
-      }
-    }
-
-    // Find consecutive windows of >=2 hours per day
-    for (const [date, hours] of byDay) {
-      if (hours.length < 2) continue;
-
-      hours.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-
-      let currentWindow: HourlyForecast[] = [hours[0]];
-      for (let i = 1; i < hours.length; i++) {
-        const prevTime = new Date(hours[i - 1].time).getTime();
-        const currTime = new Date(hours[i].time).getTime();
-
-        if (currTime - prevTime <= 3600000) {
-          currentWindow.push(hours[i]);
-        } else {
-          if (currentWindow.length >= 2) {
-            windows.push(buildWindow(date, currentWindow, timezone));
-          }
-          currentWindow = [hours[i]];
-        }
-      }
-      if (currentWindow.length >= 2) {
-        windows.push(buildWindow(date, currentWindow, timezone));
-      }
-    }
-
-    return windows;
-  }, [futureForecast, prescription, timezone, getLocalDateLabel, getLocalHour]);
+      return hour >= 10 && hour < 16;
+    }).map((hours) => buildWindow(getLocalDateLabel(hours[0].time), hours, timezone)),
+    [futureForecast, prescription, timezone, getLocalDateLabel, getLocalHour]
+  );
 
   // Build heatmap grid data: days (rows) × hours (columns)
   const { days, heatmapGrid } = useMemo(() => {
-    type Cell = { score: number; quality: string; reasons: string[]; vetoes: string[] };
+    type Cell = { score: number | null; quality: string; reasons: string[]; vetoes: string[] };
     if (!futureForecast.length) return { days: [] as string[], heatmapGrid: new Map<string, Map<number, Cell>>() };
 
     const grid = new Map<string, Map<number, Cell>>();
@@ -142,15 +104,15 @@ export default function BurnWindowsPage() {
         <CardHeader>
           <CardTitle className="text-sm font-medium text-slate-500 flex items-center gap-2">
             <Clock className="h-4 w-4" />
-            Optimal Burn Windows (10AM-4PM, within prescription)
+            Optimal Burn Windows (10AM-4PM, passing all checks)
           </CardTitle>
         </CardHeader>
         <CardContent>
           <WindowRestrictionsNotice restrictions={restrictions} />
           {burnWindows.length === 0 ? (
             <p className="text-sm text-slate-500">
-              No burn windows found that meet all prescription parameters. Try adjusting your
-              thresholds in Rx Parameters.
+              No window of 2 or more hours passes every check. Hover over the heatmap below to see
+              what rules each hour out.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -204,7 +166,8 @@ export default function BurnWindowsPage() {
           </CardTitle>
           <p className="text-xs text-slate-500">
             Cell colour is the general burn-quality score, which uses fixed thresholds (40-80°F, 30-55% RH,
-            4-15 mph wind, VI 40,000+), not your Rx. Hatched cells marked &times; are outside your Rx; red ones marked
+            4-15 mph wind, VI 40,000+), not your Rx. Hatched cells marked &times; are ruled out: outside your Rx, rain or
+            storms, below MFC&apos;s day-permit minimums, or missing NWS data. Red ones marked
             &#8856; are vetoed by an NWS alert or burn ban.
           </p>
         </CardHeader>
@@ -217,7 +180,7 @@ export default function BurnWindowsPage() {
                   <span className="font-medium">{hoveredCell.day} at {hoveredCell.hour}:00</span>
                   {' — '}
                   <span style={{ color: getBurnQualityColor(hoveredCell.score) }} className="font-bold">
-                    {hoveredCell.quality} ({hoveredCell.score})
+                    {hoveredCell.quality} {hoveredCell.score !== null && `(${hoveredCell.score})`}
                   </span>
                   {hoveredCell.vetoes && hoveredCell.vetoes.length > 0 && (
                     <span className="ml-2 px-1.5 py-0.5 bg-red-600 text-white rounded text-[9px] uppercase font-bold">
@@ -226,7 +189,7 @@ export default function BurnWindowsPage() {
                   )}
                   {hoveredCell.reasons && hoveredCell.reasons.length > 0 ? (
                     <div className="flex gap-1 ml-2">
-                      <span className="text-[10px] font-bold text-red-700">Outside Rx:</span>
+                      <span className="text-[10px] font-bold text-red-700">Ruled out:</span>
                       {hoveredCell.reasons.map((r, i) => (
                         <span key={i} className="px-1.5 py-0.5 bg-red-50 text-red-600 border border-red-100 rounded text-[9px] uppercase font-bold">
                           {r}
@@ -235,7 +198,7 @@ export default function BurnWindowsPage() {
                     </div>
                   ) : (
                     <span className="ml-2 px-1.5 py-0.5 bg-green-50 text-green-700 border border-green-200 rounded text-[9px] uppercase font-bold">
-                      Within Rx
+                      Passes checks
                     </span>
                   )}
                 </div>
@@ -268,7 +231,7 @@ export default function BurnWindowsPage() {
                     const outOfRx = !!cell && cell.reasons.length > 0;
                     const rxText = cell
                       ? (vetoed ? `vetoed (${cell.vetoes.join('; ')}), ` : '') +
-                        (outOfRx ? `outside your Rx (${cell.reasons.join(', ')})` : 'within your Rx')
+                        (outOfRx ? `ruled out (${cell.reasons.join(', ')})` : 'passes your Rx and weather checks')
                       : '';
                     return (
                       <div
@@ -284,8 +247,8 @@ export default function BurnWindowsPage() {
                         }}
                         onMouseEnter={() => cell && setHoveredCell({ day, hour: h, score: cell.score, quality: cell.quality, reasons: cell.reasons, vetoes: cell.vetoes })}
                         onMouseLeave={() => setHoveredCell(null)}
-                        title={cell ? `${cell.quality} (${cell.score}), ${rxText}` : 'No data'}
-                        aria-label={cell ? `${day} hour ${h}: ${cell.quality} quality, score ${cell.score}, ${rxText}` : `${day} hour ${h}: no data`}
+                        title={cell ? `${cell.quality} (${cell.score ?? 'no score'}), ${rxText}` : 'No data'}
+                        aria-label={cell ? `${day} hour ${h}: ${cell.quality} quality, score ${cell.score ?? 'not available'}, ${rxText}` : `${day} hour ${h}: no data`}
                       >
                         {cell ? (vetoed ? '⊘' : outOfRx ? '×' : cell.quality[0]) : ''}
                       </div>
@@ -314,7 +277,7 @@ export default function BurnWindowsPage() {
               <span className="w-3 h-3 rounded" style={{ backgroundColor: '#dc2626' }} /> Poor (&lt;30)
             </span>
             <span className="flex items-center gap-1">
-              <span className="w-3 h-3 rounded flex items-center justify-center text-[9px] font-bold text-slate-600" style={{ background: OUT_OF_RX_BG }}>&times;</span> Outside your Rx
+              <span className="w-3 h-3 rounded flex items-center justify-center text-[9px] font-bold text-slate-600" style={{ background: OUT_OF_RX_BG }}>&times;</span> Ruled out
             </span>
             <span className="flex items-center gap-1">
               <span className="w-3 h-3 rounded flex items-center justify-center text-[9px] font-bold text-red-800" style={{ background: VETOED_BG }}>⊘</span> Vetoed (NWS alert or burn ban)
@@ -336,8 +299,8 @@ function buildWindow(date: string, hours: HourlyForecast[], timezone: string): B
   const avgTemp = hours.reduce((s, h) => s + h.temp, 0) / hours.length;
   const avgHum = hours.reduce((s, h) => s + h.humidity, 0) / hours.length;
   const avgWind = hours.reduce((s, h) => s + h.windSpeed, 0) / hours.length;
-  const avgVI = hours.reduce((s, h) => s + h.ventilationIndex, 0) / hours.length;
-  const avgScore = hours.reduce((s, h) => s + h.burnScore, 0) / hours.length;
+  const avgVI = hours.reduce((s, h) => s + (h.ventilationIndex ?? 0), 0) / hours.length;
+  const avgScore = hours.reduce((s, h) => s + (h.burnScore ?? 0), 0) / hours.length;
 
   const windCounts = new Map<string, number>();
   const transWindCounts = new Map<string, number>();
@@ -350,7 +313,7 @@ function buildWindow(date: string, hours: HourlyForecast[], timezone: string): B
   const prevailingTransport = [...transWindCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 
   const startD = new Date(hours[0].time);
-  const endD = new Date(hours[hours.length - 1].time);
+  const endD = new Date(Date.parse(hours[hours.length - 1].time) + 3600000);
 
   return {
     date,

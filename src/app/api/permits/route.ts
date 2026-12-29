@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { rateLimit } from '@/lib/rate-limit';
+import { convertPermitWeather } from '@/lib/permits';
 
 // Caching strategy: upstream ArcGIS fetches use Next's data cache
 // (revalidate), which is shared across serverless instances on Vercel —
@@ -61,9 +62,7 @@ export async function GET(request: NextRequest) {
 
     // Step 4: Process records
     const permits = allRecords.map((attrs: Record<string, unknown>) => {
-      const windSpeed = parseFloat(String(attrs.wind_speed || 0));
-      const mixingHeight = parseFloat(String(attrs.mixing_height || 0));
-      const ventilationIndex = mixingHeight * windSpeed;
+      const weather = convertPermitWeather(attrs.wind_speed, attrs.mixing_height);
       const windDir = String(attrs.wind_direction || '');
 
       // Parse permit date
@@ -85,23 +84,15 @@ export async function GET(request: NextRequest) {
         N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315,
       };
 
-      let dispersionQuality: string;
-      if (ventilationIndex < 20000) dispersionQuality = 'Poor (Trapping)';
-      else if (ventilationIndex < 40000) dispersionQuality = 'Fair';
-      else dispersionQuality = 'Good (Clearing)';
-
       return {
         objectId: attrs.objectid,
         permitDate,
         county: toTitleCase(String(attrs.county || '')),
         windDirection: windDir,
-        windSpeed,
-        mixingHeight,
+        ...weather,
         burnAcresEstimate: parseFloat(String(attrs.burn_acres_estimate || 0)),
         longitude: parseFloat(String(attrs.longitude_dd || 0)),
         latitude: parseFloat(String(attrs.latitude_dd || 0)),
-        ventilationIndex: Math.round(ventilationIndex),
-        dispersionQuality,
         windDeg: windDegMap[windDir.toUpperCase()] ?? null,
         year,
         burnPurpose: attrs.burn_purpose ? String(attrs.burn_purpose) : undefined,
@@ -112,6 +103,8 @@ export async function GET(request: NextRequest) {
       };
     }).filter((p: { year: number }) => p.year > 0);
 
+    if (!permits.length) throw new Error('MFC permits: no usable records');
+
     return NextResponse.json(permits, { headers: CACHE_HEADERS });
   } catch (err) {
     console.error('Permits API error:', err);
@@ -119,6 +112,15 @@ export async function GET(request: NextRequest) {
   }
 }
 
+// Only what the page shows. The layer also holds applicants' contact details,
+// which must never be requested.
+const PERMIT_FIELDS = [
+  'objectid', 'permit_date', 'county', 'wind_direction', 'wind_speed', 'mixing_height',
+  'burn_acres_estimate', 'longitude_dd', 'latitude_dd', 'burn_purpose', 'burn_type',
+  'cert_burn_manager', 'burn_permit_id', 'day_night',
+].join(',');
+
+/** Every record, or an error: a partial list would read as "no permits today" */
 async function pullArcGISData(baseUrl: string): Promise<Record<string, unknown>[]> {
   const allFeatures: Record<string, unknown>[] = [];
   let offset = 0;
@@ -127,7 +129,8 @@ async function pullArcGISData(baseUrl: string): Promise<Record<string, unknown>[
   while (true) {
     const params = new URLSearchParams({
       where: '1=1',
-      outFields: '*',
+      outFields: PERMIT_FIELDS,
+      returnGeometry: 'false',
       f: 'json',
       resultOffset: String(offset),
       resultRecordCount: String(batchSize),
@@ -138,19 +141,22 @@ async function pullArcGISData(baseUrl: string): Promise<Record<string, unknown>[
       next: { revalidate: DATA_REVALIDATE },
       signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) break;
+    if (!res.ok) throw new Error(`MFC permits: HTTP ${res.status} at offset ${offset}`);
 
+    // ArcGIS reports errors as HTTP 200 with an `error` object
     const data = await res.json();
     const features = data.features;
-
-    if (!features || features.length === 0) break;
+    if (!Array.isArray(features)) {
+      throw new Error(`MFC permits: no features at offset ${offset} (code ${data.error?.code ?? 'none'})`);
+    }
+    if (features.length === 0) break;
 
     for (const f of features) {
       allFeatures.push(f.attributes);
     }
 
-    if (features.length < batchSize) break;
-    offset += batchSize;
+    if (features.length < batchSize && data.exceededTransferLimit !== true) break;
+    offset += features.length;
   }
 
   return allFeatures;
@@ -159,5 +165,6 @@ async function pullArcGISData(baseUrl: string): Promise<Record<string, unknown>[
 function toTitleCase(str: string): string {
   return str
     .toLowerCase()
+    .replace(/_/g, ' ') // MFC writes JEFFERSON_DAVIS
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }

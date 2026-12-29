@@ -3,7 +3,7 @@
 import { Thermometer, Droplets, Wind, ArrowUpDown, CloudRain, Calendar, RefreshCw } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { useDashboard } from '@/lib/dashboard-context';
-import { formatNumber } from '@/lib/weather-utils';
+import { formatNumber, parseStationWeather } from '@/lib/weather-utils';
 import { motion } from 'framer-motion';
 
 export function CurrentConditions() {
@@ -21,11 +21,17 @@ export function CurrentConditions() {
     windGust: nowForecast.windGust,
   } : null);
 
-  const vi = nowForecast?.ventilationIndex ?? 0;
+  const vi = nowForecast?.ventilationIndex ?? null;
 
-  // Detect if it's currently raining based on forecast code or station (simplified)
-  const isRainingNow = nowForecast?.weatherAbbr?.toLowerCase().includes('rain') ||
-    nowForecast?.weatherAbbr?.toLowerCase().includes('shwr');
+  // Rain the station is reporting, or else rain in this hour's forecast
+  const stationWx = parseStationWeather(stationObservation?.weatherCodes);
+  const rainBadge = stationWx.thunder
+    ? 'Thunderstorm Reported at Station'
+    : stationWx.rain
+      ? 'Rain Reported at Station'
+      : ['RW', 'T'].includes(nowForecast?.weatherAbbr ?? '')
+        ? nowForecast.weatherAbbr === 'T' ? 'Thunderstorms in This Hour\u2019s Forecast' : 'Rain in This Hour\u2019s Forecast'
+        : null;
 
   if (!current && !forecast.length) {
     return (
@@ -69,7 +75,7 @@ export function CurrentConditions() {
     },
     {
       label: 'Ventilation Index',
-      value: vi ? formatNumber(vi) : '--',
+      value: vi !== null ? formatNumber(vi) : 'Not available',
       icon: ArrowUpDown,
       color: getColor('vi', vi),
     },
@@ -79,10 +85,10 @@ export function CurrentConditions() {
     <div className="space-y-3">
       {/* Risk / Weather Badges */}
       <div className="flex flex-wrap gap-2">
-        {isRainingNow && (
+        {rainBadge && (
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-blue-100 text-blue-700 rounded-full text-xs font-bold border border-blue-200 animate-pulse">
             <CloudRain size={14} />
-            <span>Rain Detected Nearby</span>
+            <span>{rainBadge}</span>
           </div>
         )}
         <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 text-slate-700 rounded-full text-xs font-medium border border-slate-200">
@@ -92,7 +98,7 @@ export function CurrentConditions() {
         {lastUpdated && (
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 text-slate-500 rounded-full text-xs font-medium border border-slate-200 ml-auto">
             <RefreshCw size={12} className={stationObservation ? "animate-spin-slow" : ""} />
-            <span>Last Updated: {lastUpdated}</span>
+            <span>Forecast loaded: {lastUpdated}</span>
           </div>
         )}
       </div>
@@ -124,14 +130,14 @@ export function CurrentConditions() {
         })}
         {stationObservation && (
           <p className="col-span-2 lg:col-span-4 text-xs text-slate-400 -mt-1">
-            Real-time from {stationObservation.stationName} ({stationObservation.stationId}) — {stationObservation.distanceMiles} mi away
+            Latest reading from {stationObservation.stationName} ({stationObservation.stationId}) — {stationObservation.distanceMiles} mi away
             {stationObservation.time && !isNaN(Date.parse(stationObservation.time)) &&
               ` · observed ${new Date(stationObservation.time).toLocaleTimeString('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' })}`}
           </p>
         )}
         {!stationObservation && nowForecast && (
           <p className="col-span-2 lg:col-span-4 text-xs text-orange-500 -mt-1">
-            Showing NWS forecast data for {new Date(nowForecast.time).toLocaleTimeString('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' })} (real-time station unavailable)
+            Showing NWS forecast data for {new Date(nowForecast.time).toLocaleTimeString('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' })} (no station reading from the last 2 hours)
           </p>
         )}
       </div>

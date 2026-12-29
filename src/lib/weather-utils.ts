@@ -4,6 +4,7 @@
 // ============================================================
 
 import { COMPASS_DIRECTIONS } from './constants';
+import type { ThunderRisk } from './types';
 
 /** Convert Celsius to Fahrenheit */
 export function celsiusToFahrenheit(c: number): number {
@@ -59,9 +60,48 @@ export function getWeatherAbbr(code: string | null): string {
   return '';
 }
 
+/** One entry of the NWS grid `weather` series, e.g. {coverage: 'chance', weather: 'rain_showers'} */
+export interface NWSWeatherEntry {
+  coverage?: string | null;
+  weather?: string | null;
+  [key: string]: unknown;
+}
+
+const SLIGHT_COVERAGE = new Set(['slight_chance', 'isolated']);
+const LIKELY_COVERAGE = new Set(['likely', 'occasional', 'definite', 'numerous', 'widespread', 'frequent', 'periods', 'intermittent', 'brief']);
+
+/**
+ * Reads every weather entry for an hour (NWS often lists several, e.g. fog
+ * then thunderstorms). Pass undefined when NWS gave nothing for the hour.
+ */
+export function summarizeWeather(entries: NWSWeatherEntry[] | undefined): {
+  code: string;
+  abbr: string;
+  thunder: ThunderRisk;
+  rainLikely: boolean;
+} {
+  if (!entries) return { code: '', abbr: '', thunder: 'unknown', rainLikely: false };
+  const present = entries.filter((e) => e?.weather);
+  const code = present.map((e) => e.weather).join(', ');
+  const storms = present.filter((e) => /thunder/i.test(e.weather!));
+  const thunder: ThunderRisk = !storms.length
+    ? 'none'
+    : storms.every((e) => SLIGHT_COVERAGE.has(e.coverage ?? '')) ? 'slight' : 'yes';
+  const rainLikely = present.some(
+    (e) => /rain|drizzle|thunder|sleet|snow/i.test(e.weather!) && LIKELY_COVERAGE.has(e.coverage ?? '')
+  );
+  return { code, abbr: getWeatherAbbr(code), thunder, rainLikely };
+}
+
+/** Rain or thunder in METAR present-weather codes ("-RA", "TSRA", "VCTS") */
+export function parseStationWeather(codes: string | null | undefined): { rain: boolean; thunder: boolean } {
+  const c = (codes ?? '').toUpperCase();
+  return { rain: /RA|DZ|SH|UP/.test(c), thunder: /TS/.test(c) };
+}
+
 /** Format wind direction + speed string */
-export function formatWind(direction: string, speed: number, gust?: number): string {
-  let str = `${direction} ${Math.round(speed)} mph`;
+export function formatWind(direction: string, speed: number, gust?: number | null): string {
+  let str = `${direction ? `${direction} ` : ''}${Math.round(speed)} mph`;
   if (gust && gust > speed + 5) {
     str += ` G${Math.round(gust)}`;
   }
@@ -131,9 +171,9 @@ export function convertNWSValue(
  * Parse NWS grid data time series into a Map of ISO hour timestamp -> value
  */
 export function expandNWSTimeSeriesToMap(
-  values: Array<{ validTime: string; value: number }>
-): Map<string, number> {
-  const map = new Map<string, number>();
+  values: Array<{ validTime: string; value: number | null }>
+): Map<string, number | null> {
+  const map = new Map<string, number | null>();
   if (!values) return map;
 
   for (const entry of values) {
@@ -148,30 +188,6 @@ export function expandNWSTimeSeriesToMap(
   }
 
   return map;
-}
-
-/**
- * Parse NWS grid data time series
- * NWS returns values as {validTime: "ISO/Duration", value: number}
- */
-export function expandNWSTimeSeries(
-  values: Array<{ validTime: string; value: number }>,
-  hoursNeeded: number = 72
-): Array<{ time: string; value: number }> {
-  const result: Array<{ time: string; value: number }> = [];
-
-  for (const entry of values) {
-    const [timeStr, durationStr] = entry.validTime.split('/');
-    const startTime = new Date(timeStr);
-    const hours = parseISODuration(durationStr);
-
-    for (let h = 0; h < hours; h++) {
-      const time = new Date(startTime.getTime() + h * 3600000);
-      result.push({ time: time.toISOString(), value: entry.value });
-    }
-  }
-
-  return result.slice(0, hoursNeeded);
 }
 
 /** Get MFC wind direction as meteorological degrees (N=0, clockwise) */

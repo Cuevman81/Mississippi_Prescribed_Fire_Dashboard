@@ -10,7 +10,7 @@
 //     — exact port of Lavdas, L.G. (1986) "An Atmospheric
 //       Dispersion Index for Prescribed Burning", USDA Forest
 //       Service Research Paper SE-256, eq. 14 and Appendix C.
-//       Validated against all 27 published test vectors (Table 5).
+//       Validated against 25 of the published test vectors (Table 5).
 //  4. LVORI — Low Visibility Occurrence Risk Index
 //     — Lavdas & Achtemeier (1995); table as published in
 //       Wade & Mobley, USDA Forest Service GTR SRS-103, Table 3.
@@ -196,7 +196,7 @@ const H_MAX = (5000 * SQRT_2PI) / 2; // ~6266.6 m — the "6267" on the paper's 
 
 /**
  * Lavdas (1986) Atmospheric Dispersion Index. Exact port of the
- * DSPNHR FORTRAN package (Appendix E), validated against all 27
+ * DSPNHR FORTRAN package (Appendix E), validated against 25
  * published test vectors in Table 5 of the paper.
  *
  * @param isDay        daylight hours (sunrise to sunset)

@@ -1,54 +1,28 @@
 'use client';
 
-import { CheckCircle2, XCircle, Info, Ban, ExternalLink } from 'lucide-react';
+import { CheckCircle2, XCircle, Info, Ban, ExternalLink, FileCheck } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { useDashboard } from '@/lib/dashboard-context';
 import { CRITICAL_FIRE_ALERTS } from '@/lib/constants';
 import { EXEMPTION_LABELS, formatBanTime } from '@/lib/burn-bans';
+import { describeMFCPermit } from '@/lib/burn-status';
+import { useBurnStatus } from './WindowRestrictions';
 import { motion } from 'framer-motion';
 
 export function BurnStatusSummary() {
-  const { forecast, currentForecastIdx, prescription, alerts, alertsAvailable, burnBans, burnBanStatus } = useDashboard();
-  const nowForecast = forecast[currentForecastIdx] || forecast[0];
+  const { forecast, currentForecastIdx, prescription, alerts, burnBans, burnBanStatus } = useDashboard();
+  const status = useBurnStatus();
+  const nowForecast = forecast[currentForecastIdx];
 
   if (!nowForecast) return null;
 
-  const reasons: string[] = [];
-
-  // Check for critical fire weather alerts
-  const criticalAlerts = alerts.filter(a =>
-    (CRITICAL_FIRE_ALERTS as readonly string[]).includes(a.event)
-  );
-
-  if (criticalAlerts.length > 0) {
-    reasons.push(`NWS ${criticalAlerts[0].event} ACTIVE`);
-  }
-
-  // Fail closed: if the alert check itself failed, never show green
-  if (!alertsAvailable) {
-    reasons.push('NWS alerts could not be checked — verify at weather.gov');
-  }
-
-  // County burn ban: a veto only when the order doesn't exempt certified burn
-  // managers (or it's an MFC ban). An exempting order is shown as a warning below.
+  const { reasons, notes } = status;
   const banVeto = burnBanStatus.effect === 'restricted';
-  if (banVeto) reasons.push(burnBanStatus.message);
-  if (burnBanStatus.effect === 'unknown') {
-    reasons.push(burnBans === null ? 'Checking county burn bans…' : burnBanStatus.message);
-  }
-
-  if (nowForecast.temp < prescription.tempMin) reasons.push(`Temp too low (${nowForecast.temp}°F < ${prescription.tempMin}°F)`);
-  if (nowForecast.temp > prescription.tempMax) reasons.push(`Temp too high (${nowForecast.temp}°F > ${prescription.tempMax}°F)`);
-  if (nowForecast.humidity < prescription.humidityMin) reasons.push(`RH too low (${nowForecast.humidity}% < ${prescription.humidityMin}%)`);
-  if (nowForecast.humidity > prescription.humidityMax) reasons.push(`RH too high (${nowForecast.humidity}% > ${prescription.humidityMax}%)`);
-  if (nowForecast.windSpeed < prescription.windSpeedMin) reasons.push(`Wind too low (${nowForecast.windSpeed} mph < ${prescription.windSpeedMin} mph)`);
-  if (nowForecast.windSpeed > prescription.windSpeedMax) reasons.push(`Wind too high (${nowForecast.windSpeed} mph > ${prescription.windSpeedMax} mph)`);
-  if (nowForecast.ventilationIndex < prescription.minVentilationIndex) reasons.push(`VI too low (${nowForecast.ventilationIndex.toLocaleString()} < ${prescription.minVentilationIndex.toLocaleString()})`);
-
-  const hasNwsVeto = criticalAlerts.length > 0;
-  const hasCriticalAlert = hasNwsVeto || banVeto;
+  const hasNwsVeto = alerts.some((a) => (CRITICAL_FIRE_ALERTS as readonly string[]).includes(a.event));
+  const hasCriticalAlert = status.level === 'veto';
+  const isInPrescription = status.level === 'go';
   const banNotice = burnBanStatus.ban && (burnBanStatus.effect === 'restricted' || burnBanStatus.effect === 'warning');
-  const isInPrescription = reasons.length === 0;
+  const mfc = describeMFCPermit(nowForecast);
 
   let borderColor = 'border-l-green-500';
   let bgColor = 'bg-green-50/50';
@@ -81,16 +55,20 @@ export function BurnStatusSummary() {
             )}
             <div>
               <h3 className={`font-extrabold text-xl ${textColor}`}>
-                {hasCriticalAlert ? 'BURN VETOED / RESTRICTED' : isInPrescription ? 'Within Prescription' : 'Outside Prescription'}
+                {hasCriticalAlert ? 'BURN VETOED / RESTRICTED' : isInPrescription ? 'Within Prescription' : 'Not Within Prescription'}
               </h3>
               <p className="text-sm font-medium text-slate-700 mt-1">
                 {hasNwsVeto
                   ? 'NWS critical fire weather alert is active. Burning is not recommended.'
                   : banVeto
                   ? `${burnBanStatus.county} County is under a burn ban that does not exempt certified burn managers. Burning is prohibited.`
+                  : hasCriticalAlert
+                  ? 'Burning is prohibited at this location today.'
                   : isInPrescription
-                    ? 'Current conditions meet all your set criteria for a prescribed burn.'
-                    : 'Current conditions do not meet one or more of your prescription thresholds.'}
+                    ? status.usedStation
+                      ? 'The forecast for this hour and the latest station reading both meet your criteria. Verify on site before ignition.'
+                      : 'The forecast for this hour meets your criteria. No recent station reading was available to confirm it.'
+                    : 'One or more checks did not pass. See the reasons listed here.'}
               </p>
             </div>
           </div>
@@ -105,16 +83,36 @@ export function BurnStatusSummary() {
             </div>
           )}
 
-          <div className="flex items-center gap-4 text-xs font-bold text-slate-600 bg-white/70 shadow-sm p-3 rounded-xl border border-slate-200">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600 bg-white/70 shadow-sm p-3 rounded-xl border border-slate-200">
             <div className="flex items-center gap-1.5 text-slate-800">
               <Info className="h-4 w-4" />
               <span>Active Rx:</span>
             </div>
             <span className="bg-slate-100 px-2 py-1 rounded">RH: {prescription.humidityMin}-{prescription.humidityMax}%</span>
-            <span className="bg-slate-100 px-2 py-1 rounded">Wind: {prescription.windSpeedMin}-{prescription.windSpeedMax}mph</span>
+            <span className="bg-slate-100 px-2 py-1 rounded">Wind: {prescription.windSpeedMin}-{prescription.windSpeedMax} mph</span>
+            <span className="bg-slate-100 px-2 py-1 rounded">Gusts: up to {prescription.windGustMax} mph</span>
             <span className="bg-slate-100 px-2 py-1 rounded">Temp: {prescription.tempMin}-{prescription.tempMax}°F</span>
           </div>
           </div>
+
+          {notes.length > 0 && (
+            <ul className="text-xs text-slate-600 list-disc pl-5 space-y-0.5">
+              {notes.map((n) => <li key={n}>{n}</li>)}
+            </ul>
+          )}
+
+          {mfc && (
+            <div className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
+              mfc.tone === 'good' ? 'border-green-300 bg-green-50 text-green-900'
+                : mfc.tone === 'warn' ? 'border-amber-400 bg-amber-50 text-amber-900'
+                : 'border-slate-200 bg-white/70 text-slate-700'
+            }`}>
+              <FileCheck className="h-4 w-4 flex-shrink-0 mt-0.5" />
+              <p>
+                <b>MFC day-permit minimums (forecast): {mfc.label}.</b> {mfc.detail} MFC issues the permit; this is only a guide.
+              </p>
+            </div>
+          )}
 
           {banNotice && burnBanStatus.ban && burnBans?.available && (
             <div

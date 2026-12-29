@@ -22,20 +22,23 @@ export default function FireSmokePage() {
   const regionConfig = HMS_REGIONS[region] || HMS_REGIONS[DEFAULT_HMS_REGION];
 
   useEffect(() => {
+    let cancelled = false; // a newer date or region has been picked
     async function fetchHMS() {
       setLoading(true);
+      let data: HMSData | null = null;
       try {
         const res = await fetch(`/api/hms?date=${date}&region=${region}`);
-        if (res.ok) {
-          const data = await res.json();
-          setHmsData(data);
-        }
+        if (res.ok) data = await res.json();
       } catch {
-        // HMS data not available
+        // reported below
       }
+      if (cancelled) return;
+      // Never leave the previous date's map up under the new date
+      setHmsData(data);
       setLoading(false);
     }
     fetchHMS();
+    return () => { cancelled = true; };
   }, [date, region]);
 
   const shownFires = hmsData?.fires.length || 0;
@@ -50,7 +53,7 @@ export default function FireSmokePage() {
             <Flame className="h-4 w-4 text-red-500" />
             NOAA Hazard Mapping System — Fire Detections & Smoke
           </CardTitle>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <div className="flex items-center gap-2">
               <Label htmlFor="hms-region" className="text-xs text-slate-500">Region:</Label>
               <select
@@ -90,20 +93,22 @@ export default function FireSmokePage() {
               <div className="flex flex-wrap items-center gap-x-6 gap-y-1 mt-3 text-xs text-slate-500">
                 <span>
                   <span className="inline-block w-3 h-3 rounded-full bg-red-600 mr-1" />
-                  Fire detections: {shownFires.toLocaleString()}
+                  Fire detections: {hmsData.error ? 'not available' : shownFires.toLocaleString()}
                   {isCapped && ` of ${totalFires.toLocaleString()} (showing most intense)`}
                 </span>
                 <span>
                   <span className="inline-block w-3 h-3 rounded bg-gray-400 mr-1" />
-                  Smoke polygons: {hmsData.smoke?.features?.length || 0}
+                  Smoke polygons: {hmsData.smokeError ? 'not available' : hmsData.smoke?.features?.length || 0}
                 </span>
                 <span className="text-slate-400">
                   Showing {regionConfig.label}
                 </span>
               </div>
-              {hmsData.error && (
-                <p className="mt-2 text-xs font-medium text-amber-700">{hmsData.error}</p>
-              )}
+              {[hmsData.error, hmsData.smokeError].filter(Boolean).map((message) => (
+                <p key={message} role="status" className="mt-2 text-xs font-medium text-amber-700">
+                  {message}. This does not mean there is none.
+                </p>
+              ))}
             </div>
           ) : loading ? (
             <div className="flex items-center justify-center h-96">
@@ -111,7 +116,7 @@ export default function FireSmokePage() {
             </div>
           ) : (
             <div className="flex items-center justify-center h-96 text-slate-400">
-              <p>No HMS data available for this date.</p>
+              <p>HMS data for this date could not be loaded. Try again shortly.</p>
             </div>
           )}
         </CardContent>

@@ -157,10 +157,45 @@ describe('calculateFuelMoisture (Simard EMC)', () => {
   });
 });
 
-describe('calculateIgnitionProbability', () => {
-  it('decreases with fuel moisture and clamps to 0-100', () => {
-    expect(calculateIgnitionProbability(70, 30, 10)).toBe(75);
-    expect(calculateIgnitionProbability(70, 30, 45)).toBe(0);
-    expect(calculateIgnitionProbability(70, 30, 0)).toBe(100);
+describe('10- and 100-hour timelag drying', () => {
+  // 75 F, 35% RH: EMC 6.72%
+  it('closes 63% of the gap to EMC per timelag', () => {
+    const fm = calculateFuelMoisture(75, 35, 3); // 72 hours
+    expect(fm.tenHour).toBeCloseTo(6.7, 1); // 6.72 + 18.28 e^-7.2
+    expect(fm.hundredHour).toBeCloseTo(22.9, 1); // 6.72 + 33.28 e^-0.72
+    expect(calculateFuelMoisture(75, 35, 7).hundredHour).toBeCloseTo(12.9, 1);
+  });
+
+  it('starts wet on the day of rain', () => {
+    expect(calculateFuelMoisture(75, 35, 0)).toMatchObject({ tenHour: 25, hundredHour: 35 });
+  });
+});
+
+describe('calculateIgnitionProbability (NWCG Table 12)', () => {
+  it('matches the published table', () => {
+    // [temp, moisture, sky %, expected]
+    const cases: [number, number, number, number][] = [
+      [85, 5, 0, 70], [75, 6, 80, 50], [75, 6, 0, 60], [75, 10, 0, 30], [75, 10, 80, 30],
+      [112, 3, 0, 100], [112, 3, 90, 90], [35, 4, 0, 60], [45, 4, 90, 60], [45, 4, 0, 70],
+      [95, 12, 0, 30], [95, 12, 90, 20], [65, 14, 0, 20], [65, 14, 90, 10], [55, 17, 0, 10],
+    ];
+    for (const [t, m, sky, want] of cases) expect([t, m, sky, calculateIgnitionProbability(t, m, sky)]).toEqual([t, m, sky, want]);
+  });
+
+  it('uses the end rows and columns outside the table, and the unshaded side when cloud is unknown', () => {
+    expect(calculateIgnitionProbability(20, 1, 0)).toBe(80);
+    expect(calculateIgnitionProbability(130, 30, 0)).toBe(10);
+    expect(calculateIgnitionProbability(75, 6, null)).toBe(60);
+  });
+
+  it('never rises as fuel gets wetter or the air cooler', () => {
+    for (const sky of [0, 100]) {
+      for (let t = 30; t <= 110; t += 10) {
+        for (let m = 3; m <= 17; m++) {
+          expect(calculateIgnitionProbability(t, m, sky)).toBeLessThanOrEqual(calculateIgnitionProbability(t, m - 1, sky));
+          if (t > 30) expect(calculateIgnitionProbability(t - 10, m, sky)).toBeLessThanOrEqual(calculateIgnitionProbability(t, m, sky));
+        }
+      }
+    }
   });
 });

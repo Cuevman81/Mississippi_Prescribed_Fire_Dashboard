@@ -13,46 +13,12 @@ import type {
   GeocodedLocation,
 } from './types';
 import { DEFAULT_PRESCRIPTION } from './constants';
-import {
-  mphToMs,
-  degreesToCardinal,
-  getSkyCoverAbbr,
-  getWeatherAbbr,
-  expandNWSTimeSeries,
-  expandNWSTimeSeriesToMap,
-  convertNWSValue,
-  parseISODuration,
-} from './weather-utils';
-
-interface GridSeries {
-  values: Array<{ validTime: string; value: number }>;
-  uom: string;
-}
-
-interface WeatherGridFields {
-  temperature: GridSeries;
-  relativeHumidity: GridSeries;
-  windSpeed: GridSeries;
-  windDirection: GridSeries;
-  windGust: GridSeries;
-  skyCover: GridSeries;
-  weather: {
-    values: Array<{
-      validTime: string;
-      value: Array<{
-        weather?: string;
-        [key: string]: unknown;
-      }>;
-    }>;
-    uom: string;
-  };
-  mixingHeight: GridSeries;
-  transportWindSpeed: GridSeries;
-  transportWindDirection: GridSeries;
-  hainesIndex: GridSeries;
-  probabilityOfPrecipitation: GridSeries;
-  ceilingHeight?: GridSeries;
-}
+import { sanitizePrescription } from './prescription';
+import { degreesToCardinal } from './weather-utils';
+import { buildHourlyForecast, findCurrentHour, type WeatherGridFields } from './forecast-builder';
+import { freshObservation } from './burn-status';
+import type { KBDIData } from './types';
+import { banStatusForLocation, type BurnBanResponse, type LocationBanStatus } from './burn-bans';
 
 interface WeatherMetadata {
   cwa: string;
@@ -62,24 +28,22 @@ interface WeatherMetadata {
   county: string;
   state: string;
 }
-import {
-  calculateFFWI,
-  calculateFuelMoisture,
-  calculateIgnitionProbability,
-  determineDispersionCategory,
-  assessBurnWindow,
-  calculateVentilationIndex,
-} from './fire-science';
-import {
-  solarElevationDeg,
-  netRadiationIndex,
-  stabilityClass,
-  atmosphericDispersionIndex,
-  adiCategory,
-  lvori,
-} from './dispersion';
-import type { KBDIData } from './types';
-import { banStatusForLocation, type BurnBanResponse, type LocationBanStatus } from './burn-bans';
+
+/** Which AirNow feeds failed on their last try. Failed is not the same as "no data". */
+export interface AQIErrors {
+  current: boolean;
+  forecast: boolean;
+  monitors: boolean;
+}
+const NO_AQI_ERRORS: AQIErrors = { current: false, forecast: false, monitors: false };
+
+const CHECK_INTERVAL_MS = 5 * 60 * 1000; // alerts and burn bans
+const FULL_REFRESH_MS = 15 * 60 * 1000; // forecast, station, KBDI and air quality too
+// Alerts not re-confirmed for this long (sleeping laptop, lost connection)
+// count as unchecked
+const ALERTS_MAX_AGE_MS = 20 * 60 * 1000;
+
+type Current = () => boolean;
 
 interface DashboardState {
   // Location
@@ -94,6 +58,9 @@ interface DashboardState {
   // Weather data
   forecast: HourlyForecast[];
   currentForecastIdx: number; // index of the forecast hour closest to now
+  currentHourIsCurrent: boolean; // false when that hour is more than an hour from now
+  forecastFetchedAt: number | null; // ms
+  now: number; // wall clock, updated while the page is open
   narrativeForecast: NarrativePeriod[];
   nwsOffice: string;
   timezone: string;
@@ -118,13 +85,14 @@ interface DashboardState {
   aqiForecast: AQIForecast[];
   aqiMonitors: AQIMonitor[];
   aqiLoading: boolean;
+  aqiErrors: AQIErrors;
 
   // Drought (real KBDI computed from observed climate data)
   kbdi: KBDIData | null;
 
   // Actions
   fetchForecast: (locationQuery: string) => Promise<void>;
-  fetchForecastByCoords: (lat: number, lon: number, displayName?: string) => Promise<void>;
+  fetchForecastByCoords: (lat: number, lon: number, place?: GeocodedLocation) => Promise<void>;
 }
 
 const DashboardContext = createContext<DashboardState | null>(null);
@@ -144,7 +112,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       const saved = localStorage.getItem('prfi_prescription');
       if (saved) {
         try {
-          return JSON.parse(saved);
+          return sanitizePrescription(JSON.parse(saved));
         } catch (e) {
           console.error('Failed to parse saved prescription', e);
         }
@@ -158,6 +126,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     gridFields: WeatherGridFields;
     lat: number;
     lon: number;
+    inMississippi: boolean;
+    fetchedAt: number;
   } | null>(null);
   const [kbdi, setKbdi] = useState<KBDIData | null>(null);
   const [narrativeForecast, setNarrativeForecast] = useState<NarrativePeriod[]>([]);
@@ -165,26 +135,33 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [timezone, setTimezone] = useState('America/Chicago');
 
   const [alerts, setAlerts] = useState<AlertInfo[]>([]);
-  const [alertsAvailable, setAlertsAvailable] = useState(false);
+  // When NWS last answered the alert check; null = the last try failed
+  const [alertsCheckedAt, setAlertsCheckedAt] = useState<number | null>(null);
   const [fireDiscussion, setFireDiscussion] = useState('');
   const [zoneForecast, setZoneForecast] = useState('');
   const [burnBanInfo, setBurnBanInfo] = useState('');
   const [burnBans, setBurnBans] = useState<BurnBanResponse | null>(null);
-  // Bumped on every search, like aqRequestRef
+  // Bumped on every ban check, so an older answer can't replace a newer one
   const banRequestRef = React.useRef(0);
 
-  const [stationObservation, setStationObservation] = useState<StationObservation | null>(null);
+  const [lastObservation, setStationObservation] = useState<StationObservation | null>(null);
 
   const [currentAQI, setCurrentAQI] = useState<AQIObservation[]>([]);
   const [aqiForecast, setAqiForecast] = useState<AQIForecast[]>([]);
   const [aqiMonitors, setAqiMonitors] = useState<AQIMonitor[]>([]);
   const [aqiLoading, setAqiLoading] = useState(false);
-  // Bumped on every search, so a late AirNow answer for an earlier place
-  // can't overwrite the current one
-  const aqRequestRef = React.useRef(0);
-  const [lastUpdated, setLastUpdated] = useState<string>('');
-  // Wall-clock time used to pick the "now" forecast hour. Ticks while the page
-  // stays open so the status card doesn't freeze on the hour it was loaded.
+  const [aqiErrors, setAqiErrors] = useState<AQIErrors>(NO_AQI_ERRORS);
+  // Bumped on every search, so a late answer for an earlier place can't
+  // overwrite the current one
+  const requestRef = React.useRef(0);
+  // Bumped by every search or map click, before its place lookup starts
+  const searchRef = React.useRef(0);
+  // Bumped on every alert check, so an older answer can't replace a newer one
+  const alertRequestRef = React.useRef(0);
+  const lastCheckRef = React.useRef(0);
+  const lastFullRefreshRef = React.useRef(0);
+  // Wall-clock time used to pick the "now" forecast hour and to age out old
+  // readings. Ticks while the page stays open.
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   // Persist prescription anytime it changes
@@ -193,7 +170,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   }, [prescription]);
 
   React.useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), 5 * 60 * 1000);
+    const id = setInterval(() => setNowTick(Date.now()), 60 * 1000);
     return () => clearInterval(id);
   }, []);
 
@@ -214,400 +191,268 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     if (request === banRequestRef.current) setBurnBans(data);
   }, []);
 
-  // Auto-refresh alerts every 5 minutes
+  const loadAlerts = useCallback(async (loc: GeocodedLocation, office: string, isCurrent: Current) => {
+    const request = ++alertRequestRef.current;
+    const isLatest = () => isCurrent() && request === alertRequestRef.current;
+    try {
+      const res = await fetch(`/api/alerts?lat=${loc.lat}&lon=${loc.lon}&office=${office}`);
+      const data = res.ok ? await res.json() : null;
+      if (!isLatest()) return;
+      if (data?.alertsAvailable !== true) {
+        // Keep the last known alerts on screen, but flag that they're unconfirmed
+        setAlertsCheckedAt(null);
+        return;
+      }
+      setAlerts(data.alerts || []);
+      setAlertsCheckedAt(Date.now());
+      setFireDiscussion(data.fireDiscussion || '');
+      setZoneForecast(data.zoneForecast || '');
+      setBurnBanInfo(data.burnBanInfo || '');
+    } catch (err) {
+      console.error('Failed to check alerts:', err);
+      if (isLatest()) setAlertsCheckedAt(null);
+    }
+  }, []);
+
+  /** Forecast grid and narrative. Returns the NWS office, or the HTTP status on failure. */
+  const loadWeather = useCallback(async (loc: GeocodedLocation, isCurrent: Current): Promise<{ office: string } | { status: number }> => {
+    const res = await fetch(`/api/weather?lat=${loc.lat}&lon=${loc.lon}`);
+    if (!res.ok) return { status: res.status };
+    const data = await res.json();
+    const meta = data.metadata as WeatherMetadata;
+    if (isCurrent()) {
+      setError(null);
+      setNwsOffice(meta.cwa);
+      setTimezone(meta.timeZone || 'America/Chicago');
+      setWeatherGridData({
+        metadata: meta,
+        gridFields: data.gridFields,
+        lat: loc.lat,
+        lon: loc.lon,
+        inMississippi: loc.stateAbbr === 'MS' || meta.state === 'MS',
+        fetchedAt: Date.now(),
+      });
+      setNarrativeForecast((data.narrativePeriods || []).map((p: NarrativePeriod) => ({
+        name: p.name,
+        detailedForecast: p.detailedForecast,
+        shortForecast: p.shortForecast,
+        temperature: p.temperature,
+        temperatureUnit: p.temperatureUnit,
+        windSpeed: p.windSpeed,
+        windDirection: typeof p.windDirection === 'string' ? p.windDirection.toLowerCase() : '',
+        isDaytime: p.isDaytime,
+      })));
+    }
+    return { office: meta.cwa };
+  }, []);
+
+  const loadKbdi = useCallback(async (loc: GeocodedLocation, isCurrent: Current) => {
+    try {
+      const res = await fetch(`/api/kbdi?lat=${loc.lat}&lon=${loc.lon}`);
+      const data = res.ok ? await res.json() : null;
+      // On a failed refresh keep the earlier value: it changes once a day
+      if (data?.kbdi != null && isCurrent()) setKbdi(data);
+    } catch { /* shown as n/a */ }
+  }, []);
+
+  const loadStation = useCallback(async (loc: GeocodedLocation, isCurrent: Current) => {
+    try {
+      const stations: { id: string; name: string; lat: number; lon: number }[] =
+        await fetch('/us_stations.json').then((r) => r.json());
+      const nearest = stations
+        .map((s) => ({ s, miles: distanceMiles(loc, s) }))
+        .reduce((a, b) => (b.miles < a.miles ? b : a));
+      const res = await fetch(`/api/stations?id=${nearest.s.id}`);
+      const obs = res.ok ? await res.json() : null;
+      if (!isCurrent()) return;
+      if (!obs?.hasData) {
+        // 404 = the station has no recent report. On an outage keep the last
+        // reading; freshObservation() drops it once it is 2 hours old.
+        if (res.status === 404) setStationObservation(null);
+        return;
+      }
+      setStationObservation({
+        stationId: nearest.s.id,
+        stationName: nearest.s.name,
+        lat: nearest.s.lat,
+        lon: nearest.s.lon,
+        temp: obs.temp ?? null,
+        humidity: obs.humidity ?? null,
+        windSpeed: obs.windSpeed ?? null,
+        windDirection: obs.windDirection ?? null,
+        windDirectionCardinal: obs.windDirection ? degreesToCardinal(obs.windDirection) : '',
+        windGust: obs.windGust ?? null,
+        visibility: obs.visibility ?? null,
+        weatherCodes: obs.weatherCodes || '',
+        // UTC ISO time, so the browser formats it in its own zone
+        time: obs.rawTime || obs.time,
+        distanceMiles: Math.round(nearest.miles * 10) / 10,
+      });
+    } catch { /* the page falls back to the forecast hour and says so */ }
+  }, []);
+
+  // Air quality loads on its own: AirNow has taken 20+ s to answer, and the
+  // forecast and burn status shouldn't wait for it
+  const loadAirQuality = useCallback(async (loc: GeocodedLocation, isCurrent: Current) => {
+    const load = async <T,>(type: keyof AQIErrors, set: (data: T) => void) => {
+      let ok = false;
+      try {
+        const res = await fetch(`/api/air-quality?type=${type}&lat=${loc.lat}&lon=${loc.lon}`);
+        const data = res.ok ? await res.json() : null;
+        ok = Array.isArray(data);
+        if (ok && isCurrent()) set(data as T);
+      } catch { /* flagged below */ }
+      if (isCurrent()) setAqiErrors((prev) => ({ ...prev, [type]: !ok }));
+    };
+    await Promise.all([
+      load<AQIObservation[]>('current', setCurrentAQI),
+      load<AQIForecast[]>('forecast', setAqiForecast),
+      load<AQIMonitor[]>('monitors', setAqiMonitors),
+    ]);
+    if (isCurrent()) setAqiLoading(false);
+  }, []);
+
+  // Keep an open page current: alerts and burn bans every 5 minutes, all of it
+  // every 15, and straight away when a sleeping or hidden tab comes back
   React.useEffect(() => {
     if (!location) return;
+    const request = requestRef.current;
+    const isCurrent = () => request === requestRef.current;
 
-    const refreshAlerts = async () => {
-      try {
-        const alertsWithOffice = await fetch(
-          `/api/alerts?lat=${location.lat}&lon=${location.lon}&office=${nwsOffice}`
-        );
-        if (alertsWithOffice.ok) {
-          const alertData = await alertsWithOffice.json();
-          setAlerts(alertData.alerts || []);
-          setAlertsAvailable(alertData.alertsAvailable === true);
-          setFireDiscussion(alertData.fireDiscussion || '');
-          setZoneForecast(alertData.zoneForecast || '');
-          setBurnBanInfo(alertData.burnBanInfo || '');
-        } else {
-          // Keep the last known alerts on screen, but flag that they're unconfirmed
-          setAlertsAvailable(false);
-        }
-      } catch (err) {
-        console.error('Failed to auto-refresh alerts:', err);
-        setAlertsAvailable(false);
-      }
-    };
-
-    const interval = setInterval(() => {
-      void refreshAlerts();
+    const refresh = () => {
+      const now = Date.now();
+      setNowTick(now);
+      if (now - lastCheckRef.current < CHECK_INTERVAL_MS - 5000) return;
+      lastCheckRef.current = now;
+      void loadAlerts(location, nwsOffice, isCurrent);
       void loadBurnBans(location.lat, location.lon);
-    }, 5 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, [location, nwsOffice, loadBurnBans]);
+      if (now - lastFullRefreshRef.current < FULL_REFRESH_MS - 5000) return;
+      lastFullRefreshRef.current = now;
+      // A failed refresh keeps the forecast on screen; the status card stops
+      // showing green once it is too old
+      void loadWeather(location, isCurrent).catch(() => {});
+      void loadStation(location, isCurrent);
+      void loadKbdi(location, isCurrent);
+      void loadAirQuality(location, isCurrent);
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
 
-  const fetchForecastByCoords = useCallback(async (lat: number, lon: number, displayName?: string) => {
+    const interval = setInterval(refresh, CHECK_INTERVAL_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onVisible);
+    };
+  }, [location, nwsOffice, loadAlerts, loadBurnBans, loadWeather, loadStation, loadKbdi, loadAirQuality]);
+
+  const fetchForecastByCoords = useCallback(async (lat: number, lon: number, place?: GeocodedLocation) => {
     setIsLoading(true);
     setError(null);
+    searchRef.current++;
+    const request = ++requestRef.current;
+    const isCurrent = () => request === requestRef.current;
 
     try {
-      let loc: GeocodedLocation;
-
-      if (displayName) {
-        // We already have geocoded data
-        loc = {
-          lat,
-          lon,
-          displayName,
-          city: displayName.split(',')[0],
-          state: '',
-          stateAbbr: ''
-        };
-      } else {
-        // Reverse geocode via local API
-        const revRes = await fetch(`/api/geocode?lat=${lat}&lon=${lon}`);
-        const revData = await revRes.json();
-        loc = {
-          lat,
-          lon,
-          displayName: revData.display_name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
-          city: revData.address?.city || revData.address?.town || revData.address?.village || '',
-          state: revData.address?.state || '',
-          stateAbbr: '',
-        };
+      let loc = place;
+      if (!loc) {
+        // Map click: name the point if we can, but the forecast only needs lat/lon
+        const res = await fetch(`/api/geocode?lat=${lat}&lon=${lon}`).catch(() => null);
+        const found = res?.ok ? await res.json().catch(() => null) : null;
+        loc = found?.displayName
+          ? { ...found, lat, lon }
+          : { lat, lon, displayName: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, city: '', state: '', stateAbbr: '' };
       }
+      if (!isCurrent()) return;
+      const target = loc as GeocodedLocation;
 
-      setLocation(loc);
+      setLocation(target);
       // Clear everything that belongs to the previous place, so a failed
       // load can't leave its forecast, alerts or AQI under the new name
       setWeatherGridData(null);
       setNarrativeForecast([]);
       setNwsOffice('');
       setAlerts([]);
-      setAlertsAvailable(false);
+      setAlertsCheckedAt(null);
       setFireDiscussion('');
       setZoneForecast('');
       setBurnBanInfo('');
       setBurnBans(null);
       setCurrentAQI([]);
       setAqiForecast([]);
+      setAqiErrors(NO_AQI_ERRORS);
       setStationObservation(null);
       setKbdi(null);
-      setLastUpdated('');
-      setNowTick(Date.now());
+      const startedAt = Date.now();
+      setNowTick(startedAt);
+      lastCheckRef.current = startedAt;
+      lastFullRefreshRef.current = startedAt;
 
-      // Air quality loads on its own: AirNow has taken 20+ s to answer, and
-      // the forecast and burn status shouldn't wait for it
-      const aqRequest = ++aqRequestRef.current;
-      const isCurrentRequest = () => aqRequest === aqRequestRef.current;
-      const loadAQ = <T,>(url: string, set: (data: T) => void) =>
-        fetch(url)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => { if (data && isCurrentRequest()) set(data as T); })
-          .catch(() => {});
       setAqiLoading(true);
-      void Promise.all([
-        loadAQ<AQIObservation[]>(`/api/air-quality?type=current&lat=${loc.lat}&lon=${loc.lon}`, setCurrentAQI),
-        loadAQ<AQIForecast[]>(`/api/air-quality?type=forecast&lat=${loc.lat}&lon=${loc.lon}`, setAqiForecast),
-        loadAQ<AQIMonitor[]>(`/api/air-quality?type=monitors`, setAqiMonitors),
-      ]).then(() => { if (isCurrentRequest()) setAqiLoading(false); });
+      void loadAirQuality(target, isCurrent);
+      void loadBurnBans(target.lat, target.lon);
 
-      // Burn bans don't depend on the forecast; load them alongside it
-      void loadBurnBans(loc.lat, loc.lon);
-
-      // Step 2: Fetch weather + drought in parallel (alerts follow the weather)
-      const [weatherRes, kbdiRes] = await Promise.all([
-        fetch(`/api/weather?lat=${loc.lat}&lon=${loc.lon}`),
-        fetch(`/api/kbdi?lat=${loc.lat}&lon=${loc.lon}`),
+      const [weather] = await Promise.all([
+        loadWeather(target, isCurrent),
+        loadKbdi(target, isCurrent),
+        loadStation(target, isCurrent),
       ]);
-
-      // Process weather data
-      let forecastTimeZone = 'America/Chicago';
-      if (weatherRes.ok) {
-        const weatherData = await weatherRes.json();
-        const meta = weatherData.metadata;
-        const grid = weatherData.gridFields;
-
-        setNwsOffice(meta.cwa);
-        forecastTimeZone = meta.timeZone || 'America/Chicago';
-        setTimezone(forecastTimeZone);
-        setWeatherGridData({ metadata: meta, gridFields: grid, lat: loc.lat, lon: loc.lon });
-
-        const narr = (weatherData.narrativeForecast?.periods || weatherData.narrativePeriods || []).map((p: {
-          name: string;
-          detailedForecast: string;
-          shortForecast: string;
-          temperature: number;
-          temperatureUnit: string;
-          windSpeed: string;
-          windDirection: string;
-          isDaytime: boolean;
-        }) => ({
-          name: p.name,
-          detailedForecast: p.detailedForecast,
-          shortForecast: p.shortForecast,
-          temperature: p.temperature,
-          temperatureUnit: p.temperatureUnit,
-          windSpeed: p.windSpeed,
-          windDirection: typeof p.windDirection === 'string' ? p.windDirection.toLowerCase() : '',
-          isDaytime: p.isDaytime,
-        }));
-        setNarrativeForecast(narr);
-
-        const alertsWithOffice = await fetch(
-          `/api/alerts?lat=${loc.lat}&lon=${loc.lon}&office=${meta.cwa}`
-        );
-        if (alertsWithOffice.ok) {
-          const alertData = await alertsWithOffice.json();
-          setAlerts(alertData.alerts || []);
-          setAlertsAvailable(alertData.alertsAvailable === true);
-          setFireDiscussion(alertData.fireDiscussion || '');
-          setZoneForecast(alertData.zoneForecast || '');
-          setBurnBanInfo(alertData.burnBanInfo || '');
-        }
+      if (!isCurrent()) return;
+      if ('office' in weather) {
+        await loadAlerts(target, weather.office, isCurrent);
       } else {
         setError(
-          weatherRes.status === 429
+          weather.status === 429
             ? 'Too many requests in a short time. Please wait a minute and try again.'
             : 'The NWS forecast is unavailable for this location right now. Please try again shortly.'
         );
       }
-
-      if (kbdiRes.ok) {
-        const kbdiData = await kbdiRes.json();
-        setKbdi(kbdiData.kbdi != null ? kbdiData : null);
-      } else {
-        setKbdi(null);
-      }
-
-      try {
-        const stationsData = await fetch('/us_stations.json').then(r => r.json());
-        let nearest = stationsData[0];
-        let minDist = Infinity;
-        for (const s of stationsData) {
-          const d = Math.sqrt(Math.pow(s.lat - loc.lat, 2) + Math.pow(s.lon - loc.lon, 2));
-          if (d < minDist) { minDist = d; nearest = s; }
-        }
-        const stationRes = await fetch(`/api/stations?id=${nearest.id}`);
-        if (stationRes.ok) {
-          const stationData = await stationRes.json();
-          if (stationData.hasData) {
-            const R = 3959;
-            const dLat = (nearest.lat - loc.lat) * Math.PI / 180;
-            const dLon = (nearest.lon - loc.lon) * Math.PI / 180;
-            const a = Math.sin(dLat / 2) ** 2 + Math.cos(loc.lat * Math.PI / 180) * Math.cos(nearest.lat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-            const distMiles = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-            setStationObservation({
-              stationId: nearest.id,
-              stationName: nearest.name,
-              lat: nearest.lat,
-              lon: nearest.lon,
-              temp: stationData.temp,
-              humidity: stationData.humidity,
-              windSpeed: stationData.windSpeed,
-              windDirection: stationData.windDirection,
-              windDirectionCardinal: stationData.windDirection ? degreesToCardinal(stationData.windDirection) : '',
-              windGust: stationData.windGust,
-              visibility: stationData.visibility,
-              // UTC ISO time, so the browser formats it in its own zone
-              time: stationData.rawTime || stationData.time,
-              distanceMiles: Math.round(distMiles * 10) / 10,
-            });
-          }
-        }
-      } catch { }
-
-      if (weatherRes.ok) {
-        setLastUpdated(new Date().toLocaleTimeString('en-US', {
-          timeZone: forecastTimeZone, hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short',
-        }));
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'An error occurred');
+      if (isCurrent()) setError(err instanceof Error ? err.message : 'An error occurred');
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) setIsLoading(false);
     }
-  }, [loadBurnBans]);
+  }, [loadAirQuality, loadAlerts, loadBurnBans, loadKbdi, loadStation, loadWeather]);
 
-  // Memoized forecast computation that recalculates when weatherGridData or daysSinceRain changes
   const forecast = React.useMemo<HourlyForecast[]>(() => {
     if (!weatherGridData) return [];
-
-    const { metadata: meta, gridFields: grid, lat, lon } = weatherGridData;
-
-    // 1. Expand NWS time series maps for alignment
-    const tempSeries = expandNWSTimeSeries(grid.temperature.values, 72);
-    if (!tempSeries.length) return [];
-
-    const rhMap = expandNWSTimeSeriesToMap(grid.relativeHumidity.values);
-    const windSpeedMap = expandNWSTimeSeriesToMap(grid.windSpeed.values);
-    const windDirMap = expandNWSTimeSeriesToMap(grid.windDirection.values);
-    const windGustMap = expandNWSTimeSeriesToMap(grid.windGust.values);
-    const skyCoverMap = expandNWSTimeSeriesToMap(grid.skyCover.values);
-    const mixingHeightMap = expandNWSTimeSeriesToMap(grid.mixingHeight.values);
-    const transportSpeedMap = expandNWSTimeSeriesToMap(grid.transportWindSpeed.values);
-    const transportDirMap = expandNWSTimeSeriesToMap(grid.transportWindDirection.values);
-    const hainesMap = expandNWSTimeSeriesToMap(grid.hainesIndex.values);
-    const precipChanceMap = expandNWSTimeSeriesToMap(grid.probabilityOfPrecipitation.values);
-    const ceilingMap = expandNWSTimeSeriesToMap(grid.ceilingHeight?.values || []);
-
-    // Weather codes Map
-    const weatherCodeMap = new Map<string, string>();
-    for (const entry of grid.weather.values || []) {
-      const [timeStr, durationStr] = entry.validTime.split('/');
-      const startTime = new Date(timeStr);
-      const hours = parseISODuration(durationStr);
-      const code = entry.value?.[0]?.weather || '';
-      for (let h = 0; h < hours; h++) {
-        const time = new Date(startTime.getTime() + h * 3600000);
-        weatherCodeMap.set(time.toISOString(), code);
-      }
-    }
-
-    const hourlyData: HourlyForecast[] = [];
-    const numHours = tempSeries.length;
-
-    // Hoist Intl.DateTimeFormat formatter out of the 72-iteration loop for performance
-    const localTimeFormatter = new Intl.DateTimeFormat('en-US', {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-      timeZone: meta.timeZone || 'America/Chicago',
+    const { metadata, gridFields, lat, lon, inMississippi, fetchedAt } = weatherGridData;
+    return buildHourlyForecast({
+      grid: gridFields,
+      lat,
+      lon,
+      timeZone: metadata.timeZone || 'America/Chicago',
+      daysSinceRain: prescription.daysSinceRain,
+      inMississippi,
+      fetchedAt,
     });
-
-    // Fallback variables to carry last known values if NWS data is missing for tail hours
-    let lastWindSpeed = 0;
-    let lastWindDir = 0;
-    let lastWindGust = 0;
-    let lastSky = 0;
-    let lastMixHeight = 1000;
-    let lastTransSpeed = 0;
-    let lastTransDir = 0;
-    let lastHaines = 4;
-    let lastPrecip = 0;
-
-    for (let i = 0; i < numHours; i++) {
-      const time = tempSeries[i].time;
-      const tempC = tempSeries[i].value;
-      const rh = rhMap.get(time);
-
-      // Skip hours where temperature or relative humidity is missing (or null) to prevent false alerts
-      if (tempC == null || rh == null) {
-        continue;
-      }
-
-      // Carry forward last known values if fields are missing (or null) at the tail of the NWS forecast
-      const windSpeedRaw = windSpeedMap.get(time) ?? lastWindSpeed;
-      const windDir = windDirMap.get(time) ?? lastWindDir;
-      const windGustRaw = windGustMap.get(time) ?? lastWindGust;
-      const sky = skyCoverMap.get(time) ?? lastSky;
-      const mixHeightRaw = mixingHeightMap.get(time) ?? lastMixHeight;
-      const transSpeedRaw = transportSpeedMap.get(time) ?? lastTransSpeed;
-      const transDir = transportDirMap.get(time) ?? lastTransDir;
-      const haines = hainesMap.get(time) ?? lastHaines;
-      const precip = precipChanceMap.get(time) ?? lastPrecip;
-
-      // Update state history tracking
-      lastWindSpeed = windSpeedRaw;
-      lastWindDir = windDir;
-      lastWindGust = windGustRaw;
-      lastSky = sky;
-      lastMixHeight = mixHeightRaw;
-      lastTransSpeed = transSpeedRaw;
-      lastTransDir = transDir;
-      lastHaines = haines;
-      lastPrecip = precip;
-
-      // Dynamic unit conversions using convertNWSValue based on original NWS uom strings
-      const tempF = convertNWSValue(tempC, grid.temperature.uom, 'F');
-      const windSpeedMph = convertNWSValue(windSpeedRaw, grid.windSpeed.uom, 'mph');
-      const windGustMph = convertNWSValue(windGustRaw, grid.windGust.uom, 'mph');
-      const mixHeightFt = convertNWSValue(mixHeightRaw, grid.mixingHeight.uom, 'ft');
-      const transSpeedMph = convertNWSValue(transSpeedRaw, grid.transportWindSpeed.uom, 'mph');
-
-      const weatherCode = weatherCodeMap.get(time) ?? '';
-      const vi = calculateVentilationIndex(mixHeightFt, transSpeedMph);
-      const localDate = new Date(time);
-
-      const fuelMoisture = calculateFuelMoisture(tempF, rh, prescription.daysSinceRain);
-      const dispersion = determineDispersionCategory(mixHeightFt, transSpeedMph);
-      const burnAssessment = assessBurnWindow(tempF, rh, windSpeedMph, windGustMph, mixHeightFt, vi);
-
-      // --- Lavdas ADI + LVORI (see dispersion.ts for sources) ---
-      const solarElev = solarElevationDeg(localDate, lat, lon);
-      const isDay = solarElev > 0;
-      const cloudTenths = Math.round(sky / 10);
-      // NWS ceilingHeight is meters; missing/null means unlimited
-      const ceilingRawM = ceilingMap.get(time);
-      const ceilingFt = ceilingRawM != null ? ceilingRawM * 3.28084 : Infinity;
-      const windKnots = windSpeedMph / 1.15078;
-      const nri = netRadiationIndex(isDay, solarElev, cloudTenths, ceilingFt);
-      const stability = stabilityClass(nri, windKnots);
-      const mixHeightM = mixHeightFt / 3.28084;
-      const transSpeedMs = mphToMs(transSpeedMph);
-      const adi = atmosphericDispersionIndex(isDay, stability, mixHeightM, transSpeedMs);
-      const adiCat = adiCategory(adi, isDay);
-      const lvoriValue = lvori(rh, adi);
-
-      hourlyData.push({
-        time,
-        localTime: localTimeFormatter.format(localDate),
-        temp: Math.round(tempF),
-        humidity: Math.round(rh),
-        windSpeed: Math.round(windSpeedMph * 10) / 10,
-        windGust: Math.round(windGustMph * 10) / 10,
-        windDirection: windDir,
-        windDirectionCardinal: degreesToCardinal(windDir),
-        skyCover: Math.round(sky),
-        skyCoverAbbr: getSkyCoverAbbr(sky),
-        weatherCode,
-        weatherAbbr: getWeatherAbbr(weatherCode),
-        mixingHeight: Math.round(mixHeightFt),
-        transportWindSpeed: Math.round(transSpeedMph * 10) / 10,
-        transportWindSpeedMs: Math.round(mphToMs(transSpeedMph) * 10) / 10,
-        transportWindDirection: transDir,
-        transportWindDirectionCardinal: degreesToCardinal(transDir),
-        hainesIndex: haines,
-        precipChance: Math.round(precip),
-        ventilationIndex: vi,
-        ffwi: Math.round(calculateFFWI(tempF, rh, windSpeedMph) * 10) / 10,
-        fuelMoisture1hr: Math.round(fuelMoisture.oneHour * 10) / 10,
-        fuelMoisture10hr: Math.round(fuelMoisture.tenHour * 10) / 10,
-        fuelMoisture100hr: Math.round(fuelMoisture.hundredHour * 10) / 10,
-        dispersionCategory: dispersion.category,
-        dispersionDescription: dispersion.description,
-        stabilityClass: stability,
-        adi: Math.round(adi * 10) / 10,
-        adiCategory: adiCat.label,
-        lvori: lvoriValue,
-        isDay,
-        burnQuality: burnAssessment.quality,
-        burnScore: burnAssessment.score,
-        ignitionProbability: Math.round(calculateIgnitionProbability(tempF, rh, fuelMoisture.oneHour)),
-      });
-    }
-
-    return hourlyData;
   }, [weatherGridData, prescription.daysSinceRain]);
+
+  const forecastFetchedAt = weatherGridData?.fetchedAt ?? null;
+  const lastUpdated = forecastFetchedAt === null ? '' : new Date(forecastFetchedAt).toLocaleString('en-US', {
+    timeZone: timezone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  });
 
   const fetchForecast = useCallback(async (locationQuery: string) => {
     setIsLoading(true);
     setError(null);
+    const search = ++searchRef.current;
     try {
       const geoRes = await fetch(`/api/geocode?q=${encodeURIComponent(locationQuery)}`);
       if (geoRes.status === 429) {
         throw new Error('Too many searches in a short time. Please wait a minute and try again.');
       }
+      if (!geoRes.ok && geoRes.status !== 400) {
+        throw new Error('The place search service is not responding. Please try again shortly.');
+      }
       const geoData = await geoRes.json();
+      if (search !== searchRef.current) return; // a newer search or click took over
       if (!Array.isArray(geoData) || !geoData.length) throw new Error(`Location not found: "${locationQuery}"`);
       const loc = geoData[0] as GeocodedLocation;
-      await fetchForecastByCoords(loc.lat, loc.lon, loc.displayName);
+      await fetchForecastByCoords(loc.lat, loc.lon, loc);
     } catch (err) {
+      if (search !== searchRef.current) return;
       setError(err instanceof Error ? err.message : 'An error occurred');
       setIsLoading(false);
     }
@@ -621,21 +466,16 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     return banStatusForLocation(burnBans, county);
   }, [burnBans]);
 
-  // Find the forecast hour closest to the current time
-  const currentForecastIdx = React.useMemo(() => {
-    if (!forecast.length) return 0;
-    const now = nowTick;
-    let bestIdx = 0;
-    let bestDiff = Infinity;
-    for (let i = 0; i < forecast.length; i++) {
-      const diff = Math.abs(new Date(forecast[i].time).getTime() - now);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  }, [forecast, nowTick]);
+  const { index: currentForecastIdx, isCurrent: currentHourIsCurrent } = React.useMemo(
+    () => findCurrentHour(forecast, nowTick),
+    [forecast, nowTick]
+  );
+
+  const alertsAvailable = alertsCheckedAt !== null && nowTick - alertsCheckedAt <= ALERTS_MAX_AGE_MS;
+  const stationObservation = React.useMemo(
+    () => freshObservation(lastObservation, nowTick),
+    [lastObservation, nowTick]
+  );
 
   return (
     <DashboardContext.Provider
@@ -647,6 +487,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setPrescription,
         forecast,
         currentForecastIdx,
+        currentHourIsCurrent,
+        forecastFetchedAt,
+        now: nowTick,
         narrativeForecast,
         nwsOffice,
         timezone,
@@ -663,6 +506,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         aqiForecast,
         aqiMonitors,
         aqiLoading,
+        aqiErrors,
         kbdi,
         fetchForecast,
         fetchForecastByCoords,
@@ -671,4 +515,12 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       {children}
     </DashboardContext.Provider>
   );
+}
+
+function distanceMiles(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const rad = Math.PI / 180;
+  const h =
+    Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;
+  return 3959 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }

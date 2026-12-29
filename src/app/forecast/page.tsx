@@ -6,10 +6,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Download, Loader2 } from 'lucide-react';
-import { getBurnQualityColor } from '@/lib/constants';
+import { getBurnQualityColor, getBurnQualityTextColor } from '@/lib/constants';
+import { hourBlockers } from '@/lib/burn-windows';
+import { useWindowRestrictions } from '@/components/dashboard/WindowRestrictions';
 
 export default function ForecastPage() {
-  const { forecast, currentForecastIdx, narrativeForecast, fireDiscussion, zoneForecast, isLoading, nwsOffice, location, timezone } = useDashboard();
+  const { forecast, currentForecastIdx, narrativeForecast, fireDiscussion, zoneForecast, isLoading, nwsOffice, location, timezone, prescription } = useDashboard();
+  const restrictions = useWindowRestrictions();
   const currentRowRef = useRef<HTMLTableRowElement>(null);
 
   // Auto-scroll to the current forecast row on load
@@ -38,11 +41,13 @@ export default function ForecastPage() {
   const downloadCSV = () => {
     const headers = [
       'Time', 'Temp(F)', 'RH(%)', 'Wind(mph)', 'Gust(mph)', 'Wind Dir',
-      'Sky Cover', 'Mix Height(ft)', 'Trans Wind(mph)', 'VI', 'Burn Quality', 'Burn Score',
+      'Sky Cover', 'Mix Height(ft)', 'Trans Wind(mph)', 'VI', 'Burn Quality', 'Burn Score', 'Ruled Out By',
     ];
     const rows = forecast.map((h) => [
-      h.localTime, h.temp, h.humidity, h.windSpeed, h.windGust, h.windDirectionCardinal,
-      h.skyCoverAbbr, h.mixingHeight, h.transportWindSpeed, h.ventilationIndex, h.burnQuality, h.burnScore,
+      // Quoted: the local time contains a comma, which used to shift every column
+      `"${h.localTime}"`, h.temp, h.humidity, h.windSpeed, h.windGust ?? '', h.windDirectionCardinal,
+      h.skyCoverAbbr, h.mixingHeight ?? '', h.transportWindSpeed ?? '', h.ventilationIndex ?? '', h.burnQuality, h.burnScore ?? '',
+      hourBlockers(h, prescription, restrictions).join('; '),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
@@ -114,12 +119,16 @@ export default function ForecastPage() {
           </Button>
         </CardHeader>
         <CardContent>
+          <p className="text-xs text-slate-500 mb-2">
+            The score uses fixed general thresholds. An outlined score is ruled out by your Rx, a weather hazard, MFC&apos;s
+            day-permit minimums, a veto, or missing NWS data, listed in the last column.
+          </p>
           <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="sticky top-0 bg-white z-10">
                 <tr className="border-b bg-slate-50">
                   {['Time', 'Temp', 'RH%', 'Wind', 'Gust', 'Dir', 'Sky', 'Wx',
-                    'Mix Ht', 'Trans', 'VI', 'Quality'].map((h) => (
+                    'Mix Ht', 'Trans', 'VI', 'Score', 'Ruled out by'].map((h) => (
                     <th key={h} className="px-2 py-2 text-left font-medium text-slate-500 whitespace-nowrap">
                       {h}
                     </th>
@@ -130,6 +139,7 @@ export default function ForecastPage() {
                 {forecast.map((h, i) => {
                   const color = getBurnQualityColor(h.burnScore);
                   const isCurrent = i === currentForecastIdx;
+                  const blockers = hourBlockers(h, prescription, restrictions);
                   return (
                     <tr
                       key={i}
@@ -146,21 +156,25 @@ export default function ForecastPage() {
                       <td className="px-2 py-1.5">{h.temp}°F</td>
                       <td className="px-2 py-1.5">{h.humidity}%</td>
                       <td className="px-2 py-1.5">{h.windSpeed}</td>
-                      <td className="px-2 py-1.5">{h.windGust}</td>
+                      <td className="px-2 py-1.5">{h.windGust ?? 'n/a'}</td>
                       <td className="px-2 py-1.5">{h.windDirectionCardinal}</td>
                       <td className="px-2 py-1.5">{h.skyCoverAbbr}</td>
                       <td className="px-2 py-1.5">{h.weatherAbbr || '-'}</td>
-                      <td className="px-2 py-1.5">{h.mixingHeight.toLocaleString()}</td>
-                      <td className="px-2 py-1.5">{h.transportWindSpeed}</td>
-                      <td className="px-2 py-1.5">{h.ventilationIndex.toLocaleString()}</td>
+                      <td className="px-2 py-1.5">{h.mixingHeight?.toLocaleString() ?? 'n/a'}</td>
+                      <td className="px-2 py-1.5">{h.transportWindSpeed ?? 'n/a'}</td>
+                      <td className="px-2 py-1.5">{h.ventilationIndex?.toLocaleString() ?? 'n/a'}</td>
                       <td className="px-2 py-1.5">
                         <Badge
-                          className="text-white text-[10px] px-1.5"
-                          style={{ backgroundColor: color }}
+                          className="text-[10px] px-1.5"
+                          // Outline only when the hour is ruled out, so a high score can't read as a go
+                          style={blockers.length
+                            ? { backgroundColor: 'transparent', color: '#475569', border: `1px dashed ${color}` }
+                            : { backgroundColor: color, color: getBurnQualityTextColor(h.burnScore) }}
                         >
                           {h.burnQuality}
                         </Badge>
                       </td>
+                      <td className="px-2 py-1.5 text-red-700">{blockers.join(', ')}</td>
                     </tr>
                   );
                 })}

@@ -3,6 +3,8 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useDashboard } from '@/lib/dashboard-context';
 import { getBurnQualityColor } from '@/lib/constants';
+import { hourBlockers } from '@/lib/burn-windows';
+import { useWindowRestrictions } from './WindowRestrictions';
 import {
   BarChart,
   Bar,
@@ -15,7 +17,8 @@ import {
 } from 'recharts';
 
 export function BurnQualityChart() {
-  const { forecast, currentForecastIdx, timezone } = useDashboard();
+  const { forecast, currentForecastIdx, timezone, prescription } = useDashboard();
+  const restrictions = useWindowRestrictions();
 
   if (!forecast.length) return null;
 
@@ -27,6 +30,7 @@ export function BurnQualityChart() {
       score: h.burnScore,
       quality: h.burnQuality,
       color: getBurnQualityColor(h.burnScore),
+      blockers: hourBlockers(h, prescription, restrictions),
     };
   });
 
@@ -54,8 +58,11 @@ export function BurnQualityChart() {
                   <div className="bg-white border rounded-lg shadow-lg p-2 text-sm">
                     <p className="font-medium">{d.time}</p>
                     <p style={{ color: d.color }} className="font-bold">
-                      {d.quality} ({d.score})
+                      {d.score === null ? 'No score: NWS data missing' : `${d.quality} (${d.score})`}
                     </p>
+                    {d.blockers.length > 0 && (
+                      <p className="text-xs font-medium text-red-700">Ruled out: {d.blockers.join(', ')}</p>
+                    )}
                   </div>
                 );
               }}
@@ -64,12 +71,19 @@ export function BurnQualityChart() {
             <ReferenceLine y={50} stroke="#eab308" strokeDasharray="3 3" />
             <Bar dataKey="score" radius={[2, 2, 0, 0]}>
               {data.map((entry, index) => (
-                <Cell key={index} fill={entry.color} />
+                // Hours that are ruled out are faded and dashed, so a high score can't read as a go
+                <Cell
+                  key={index}
+                  fill={entry.color}
+                  fillOpacity={entry.blockers.length ? 0.2 : 1}
+                  stroke={entry.blockers.length ? '#64748b' : undefined}
+                  strokeDasharray={entry.blockers.length ? '3 2' : undefined}
+                />
               ))}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
-        <div className="flex items-center gap-4 mt-2 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs text-slate-500">
           <span className="flex items-center gap-1">
             <span className="w-3 h-3 rounded bg-green-600 inline-block" /> Excellent/Good
           </span>
@@ -81,6 +95,9 @@ export function BurnQualityChart() {
           </span>
           <span className="flex items-center gap-1">
             <span className="w-3 h-3 rounded bg-red-600 inline-block" /> Poor
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-3 h-3 rounded border border-dashed border-slate-500 bg-slate-100 inline-block" /> Ruled out (outside your Rx, weather hazard or veto)
           </span>
         </div>
       </CardContent>

@@ -19,7 +19,7 @@ const LocationMap = dynamic(() => import('@/components/maps/LocationMap'), {
 });
 
 export default function DashboardPage() {
-  const { forecast, isLoading, error } = useDashboard();
+  const { forecast, forecastFetchedAt, isLoading, error } = useDashboard();
 
   if (isLoading) {
     return (
@@ -39,6 +39,17 @@ export default function DashboardPage() {
           <p className="text-red-600 font-medium mb-2">Error</p>
           <p className="text-slate-500 text-sm">{error}</p>
         </div>
+      </div>
+    );
+  }
+
+  if (!forecast.length && forecastFetchedAt !== null) {
+    return (
+      <div className="flex items-center justify-center h-96">
+        <p className="text-slate-500 text-sm max-w-md text-center">
+          NWS answered, but its forecast for this location has no usable temperature, humidity or wind right now.
+          Please try again shortly.
+        </p>
       </div>
     );
   }

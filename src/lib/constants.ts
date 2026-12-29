@@ -6,6 +6,7 @@ export const DEFAULT_PRESCRIPTION: PrescriptionParams = {
   humidityMax: 55,
   windSpeedMin: 4,
   windSpeedMax: 15,
+  windGustMax: 25,
   tempMin: 40,
   tempMax: 80,
   minVentilationIndex: 20000,
@@ -18,6 +19,7 @@ export const PRESCRIPTION_PRESETS: Record<string, PrescriptionParams> = {
     humidityMax: 45,
     windSpeedMin: 4,
     windSpeedMax: 15,
+    windGustMax: 25,
     tempMin: 35,
     tempMax: 75,
     minVentilationIndex: 20000,
@@ -28,6 +30,7 @@ export const PRESCRIPTION_PRESETS: Record<string, PrescriptionParams> = {
     humidityMax: 50,
     windSpeedMin: 3,
     windSpeedMax: 12,
+    windGustMax: 25,
     tempMin: 40,
     tempMax: 85,
     minVentilationIndex: 30000,
@@ -38,6 +41,7 @@ export const PRESCRIPTION_PRESETS: Record<string, PrescriptionParams> = {
     humidityMax: 60,
     windSpeedMin: 2,
     windSpeedMax: 10,
+    windGustMax: 25,
     tempMin: 40,
     tempMax: 90,
     minVentilationIndex: 40000,
@@ -55,7 +59,8 @@ export const BURN_QUALITY = {
   POOR: { min: 0, label: 'Poor', color: '#dc2626' },
 } as const;
 
-export function getBurnQualityColor(score: number): string {
+export function getBurnQualityColor(score: number | null): string {
+  if (score === null) return '#94a3b8'; // no score: NWS data missing
   if (score >= 90) return BURN_QUALITY.EXCELLENT.color;
   if (score >= 70) return BURN_QUALITY.GOOD.color;
   if (score >= 50) return BURN_QUALITY.FAIR.color;
@@ -68,7 +73,8 @@ export function getBurnQualityColor(score: number): string {
  * AA (4.5:1) on every band but Poor red, where white does: Excellent 6.4,
  * Good 9.2, Fair 11.0, Marginal 7.5 with black; Poor 4.8 with white.
  */
-export function getBurnQualityTextColor(score: number): string {
+export function getBurnQualityTextColor(score: number | null): string {
+  if (score === null) return '#000000';
   return score >= BURN_QUALITY.MARGINAL.min ? '#000000' : '#ffffff';
 }
 
@@ -196,7 +202,14 @@ export const PERMIT_DISPERSION_COLORS: Record<string, string> = {
   'Poor (Trapping)': '#ef4444',
   'Fair': '#eab308',
   'Good (Clearing)': '#22c55e',
+  'Not recorded': '#94a3b8',
 };
+
+/** Rain chance (%) at or above which an hour is treated as a rain hour */
+export const RAIN_CHANCE_MAX = 50;
+
+/** Counties where MFC's guidelines prohibit burning on an Ozone Action Day */
+export const OZONE_ACTION_DAY_COUNTIES = ['DeSoto', 'Hancock', 'Harrison', 'Jackson'] as const;
 
 // 16-point compass directions
 export const COMPASS_DIRECTIONS = [

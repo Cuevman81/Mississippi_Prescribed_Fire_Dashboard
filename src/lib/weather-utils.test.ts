@@ -11,8 +11,9 @@ import {
   formatWind,
   parseISODuration,
   convertNWSValue,
-  expandNWSTimeSeries,
   expandNWSTimeSeriesToMap,
+  summarizeWeather,
+  parseStationWeather,
 } from './weather-utils';
 
 describe('unit conversions', () => {
@@ -110,26 +111,6 @@ describe('parseISODuration', () => {
   });
 });
 
-describe('expandNWSTimeSeries', () => {
-  it('expands a multi-hour duration into hourly entries', () => {
-    const result = expandNWSTimeSeries(
-      [{ validTime: '2026-01-01T00:00:00+00:00/PT3H', value: 5 }],
-      72
-    );
-    expect(result).toHaveLength(3);
-    expect(result[0]).toEqual({ time: '2026-01-01T00:00:00.000Z', value: 5 });
-    expect(result[2]).toEqual({ time: '2026-01-01T02:00:00.000Z', value: 5 });
-  });
-
-  it('truncates to hoursNeeded', () => {
-    const result = expandNWSTimeSeries(
-      [{ validTime: '2026-01-01T00:00:00+00:00/P1D', value: 1 }],
-      6
-    );
-    expect(result).toHaveLength(6);
-  });
-});
-
 describe('expandNWSTimeSeriesToMap', () => {
   it('keys values by hourly ISO timestamp', () => {
     const map = expandNWSTimeSeriesToMap([
@@ -199,5 +180,39 @@ describe('formatWind', () => {
     expect(formatWind('SW', 10)).toBe('SW 10 mph');
     expect(formatWind('SW', 10, 12)).toBe('SW 10 mph'); // within 5 mph
     expect(formatWind('SW', 10, 18)).toBe('SW 10 mph G18');
+  });
+});
+
+describe('summarizeWeather', () => {
+  const w = (weather: string | null, coverage: string | null = null) => ({ weather, coverage });
+
+  it('reads every entry, not just the first', () => {
+    const r = summarizeWeather([w('fog', 'patchy'), w('thunderstorms', 'chance')]);
+    expect(r).toMatchObject({ code: 'fog, thunderstorms', abbr: 'T', thunder: 'yes' });
+  });
+
+  it('separates a slight chance of storms from a real one', () => {
+    expect(summarizeWeather([w('thunderstorms', 'slight_chance')]).thunder).toBe('slight');
+    expect(summarizeWeather([w('thunderstorms', 'isolated')]).thunder).toBe('slight');
+    for (const c of ['chance', 'scattered', 'likely', null]) expect(summarizeWeather([w('thunderstorms', c)]).thunder).toBe('yes');
+  });
+
+  it('knows rain by its NWS names and coverage', () => {
+    expect(summarizeWeather([w('rain_showers', 'likely')])).toMatchObject({ abbr: 'RW', rainLikely: true });
+    expect(summarizeWeather([w('rain_showers', 'chance')])).toMatchObject({ abbr: 'RW', rainLikely: false });
+  });
+
+  it('tells "nothing expected" from "NWS sent nothing"', () => {
+    expect(summarizeWeather([w(null)]).thunder).toBe('none');
+    expect(summarizeWeather(undefined).thunder).toBe('unknown');
+  });
+});
+
+describe('parseStationWeather', () => {
+  it('reads METAR rain and thunder codes', () => {
+    expect(parseStationWeather('-RA')).toEqual({ rain: true, thunder: false });
+    expect(parseStationWeather('+TSRA BR')).toEqual({ rain: true, thunder: true });
+    expect(parseStationWeather('BR HZ')).toEqual({ rain: false, thunder: false });
+    expect(parseStationWeather(null)).toEqual({ rain: false, thunder: false });
   });
 });

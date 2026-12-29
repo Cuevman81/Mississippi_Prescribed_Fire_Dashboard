@@ -4,14 +4,34 @@ import { useMemo } from 'react';
 import { Ban, AlertTriangle } from 'lucide-react';
 import { useDashboard } from '@/lib/dashboard-context';
 import { burnWindowRestrictions, type WindowRestrictions } from '@/lib/burn-windows';
+import { evaluateBurnStatus, type BurnStatus } from '@/lib/burn-status';
 
 /** Veto alerts, county burn bans and unconfirmed checks that override the forecast windows */
 export function useWindowRestrictions(): WindowRestrictions {
-  const { alerts, alertsAvailable, burnBans, burnBanStatus } = useDashboard();
+  const { alerts, alertsAvailable, burnBans, burnBanStatus, aqiForecast, aqiErrors, aqiLoading, timezone, now } = useDashboard();
   const burnBansLoaded = burnBans !== null;
+  const aqiForecastPending = aqiLoading || aqiErrors.forecast;
   return useMemo(
-    () => burnWindowRestrictions({ alerts, alertsAvailable, burnBanStatus, burnBansLoaded }),
-    [alerts, alertsAvailable, burnBanStatus, burnBansLoaded]
+    () => burnWindowRestrictions({ alerts, alertsAvailable, burnBanStatus, burnBansLoaded, aqiForecast, aqiForecastPending, timeZone: timezone, now }),
+    [alerts, alertsAvailable, burnBanStatus, burnBansLoaded, aqiForecast, aqiForecastPending, timezone, now]
+  );
+}
+
+/** The go / caution / veto decision for right now, shared by the status card and the print plan */
+export function useBurnStatus(): BurnStatus {
+  const { forecast, currentForecastIdx, currentHourIsCurrent, forecastFetchedAt, stationObservation, prescription, now } = useDashboard();
+  const restrictions = useWindowRestrictions();
+  return useMemo(
+    () => evaluateBurnStatus({
+      hour: forecast[currentForecastIdx],
+      hourIsCurrent: currentHourIsCurrent,
+      forecastFetchedAt,
+      station: stationObservation,
+      rx: prescription,
+      restrictions,
+      now,
+    }),
+    [forecast, currentForecastIdx, currentHourIsCurrent, forecastFetchedAt, stationObservation, prescription, restrictions, now]
   );
 }
 
@@ -41,7 +61,7 @@ export function WindowRestrictionsNotice({ restrictions }: { restrictions: Windo
           <p className="mt-1 text-xs opacity-90">
             {allTimed
               ? 'Windows that start after the alert ends are not marked, but NWS can extend an alert: check again before ignition.'
-              : 'The windows below meet your weather prescription only. Every one of them is vetoed until the alert or ban is lifted.'}
+              : 'The windows below pass the weather checks only. Every one of them is vetoed until the alert or ban is lifted.'}
           </p>
         </div>
       )}

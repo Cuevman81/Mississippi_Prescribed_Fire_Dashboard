@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetTr
 import { useDashboard } from '@/lib/dashboard-context';
 import { MobileSidebar } from './MobileSidebar';
 import { PRESCRIPTION_PRESETS } from '@/lib/constants';
+import { placeLabel } from '@/lib/utils';
 import Image from 'next/image';
 
 export function Header() {
@@ -55,7 +56,7 @@ export function Header() {
       {/* Location display */}
       {location && (
         <div className="hidden md:block text-sm text-slate-500">
-          {location.city}, {location.stateAbbr} ({location.lat.toFixed(4)}, {location.lon.toFixed(4)})
+          {placeLabel(location)} ({location.lat.toFixed(4)}, {location.lon.toFixed(4)})
         </div>
       )}
 
@@ -124,6 +125,22 @@ export function Header() {
                     }
                     min={0}
                     max={30}
+                    step={1}
+                    className="mt-2"
+                  />
+                </div>
+
+                <div>
+                  <Label className="text-sm font-medium">
+                    Max Gusts: {prescription.windGustMax} mph
+                  </Label>
+                  <Slider
+                    value={[prescription.windGustMax]}
+                    onValueChange={([val]) =>
+                      setPrescription({ ...prescription, windGustMax: val })
+                    }
+                    min={10}
+                    max={50}
                     step={1}
                     className="mt-2"
                   />

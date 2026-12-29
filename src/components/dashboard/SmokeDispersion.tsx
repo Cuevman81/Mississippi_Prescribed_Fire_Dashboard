@@ -20,10 +20,10 @@ export function SmokeDispersion() {
   // Worst LVORI over the coming night hours (residual-smoke risk window)
   const next24 = forecast.slice(currentForecastIdx, currentForecastIdx + 24);
   const nightHours = next24.filter((h) => !h.isDay);
-  const peakNightLvori = nightHours.length
-    ? Math.max(...nightHours.map((h) => h.lvori))
-    : current.lvori;
-  const guidance = lvoriGuidance(peakNightLvori);
+  const nightLvori = nightHours.map((h) => h.lvori).filter((v): v is number => v !== null);
+  const peakNightLvori = nightLvori.length ? Math.max(...nightLvori) : nightHours.length ? null : current.lvori;
+  const missingNight = nightHours.length - nightLvori.length;
+  const guidance = peakNightLvori === null ? null : lvoriGuidance(peakNightLvori);
 
   return (
     <motion.div
@@ -46,7 +46,7 @@ export function SmokeDispersion() {
               {current.dispersionCategory}
             </Badge>
             <span className="text-sm text-slate-500">
-              VI: {formatNumber(current.ventilationIndex)}
+              VI: {current.ventilationIndex === null ? 'n/a' : formatNumber(current.ventilationIndex)}
             </span>
           </div>
           <p className="text-sm text-slate-600 mt-3">
@@ -57,21 +57,28 @@ export function SmokeDispersion() {
             <div>
               <p className="text-xs text-slate-400 font-medium">Dispersion Index (Lavdas)</p>
               <p className="text-sm font-semibold text-slate-900">
-                {current.adi} <span className="font-normal text-slate-500">— {current.adiCategory}</span>
+                {current.adi === null ? 'Not available' : (
+                  <>{current.adi} <span className="font-normal text-slate-500">— {current.adiCategory}</span></>
+                )}
               </p>
-              <p className="text-[10px] text-slate-400">Stability class {current.stabilityClass} ({current.isDay ? 'day' : 'night'})</p>
+              {current.stabilityClass !== null && (
+                <p className="text-[10px] text-slate-400">Stability class {current.stabilityClass} ({current.isDay ? 'day' : 'night'})</p>
+              )}
             </div>
             <div>
               <p className="text-xs text-slate-400 font-medium flex items-center gap-1">
                 <Moon className="h-3 w-3" /> Overnight LVORI (peak)
               </p>
-              <p className={`text-sm font-semibold ${guidance.level === 'danger' ? 'text-red-600' : guidance.level === 'caution' ? 'text-amber-600' : 'text-slate-900'}`}>
-                {peakNightLvori} / 10
+              <p className={`text-sm font-semibold ${guidance?.level === 'danger' ? 'text-red-600' : guidance?.level === 'caution' ? 'text-amber-600' : 'text-slate-900'}`}>
+                {peakNightLvori === null ? 'Not available' : `${peakNightLvori} / 10`}
               </p>
+              {peakNightLvori !== null && missingNight > 0 && (
+                <p className="text-[10px] text-amber-700">{missingNight} night hours have no data</p>
+              )}
             </div>
           </div>
 
-          {guidance.level !== 'ok' && (
+          {guidance && guidance.level !== 'ok' && (
             <div className={`mt-3 text-xs rounded-md p-2 flex items-start gap-2 ${guidance.level === 'danger' ? 'bg-red-50 text-red-800 border border-red-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}`}>
               <TriangleAlert className="h-4 w-4 flex-shrink-0 mt-0.5" />
               <span>

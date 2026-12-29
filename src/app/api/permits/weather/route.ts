@@ -1,17 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { convertNWSValue, parseISODuration } from '@/lib/weather-utils';
+import { convertNWSValue, degreesToCardinal, parseISODuration } from '@/lib/weather-utils';
+import { permitDispersionQuality } from '@/lib/permits';
 import { rateLimit } from '@/lib/rate-limit';
 
 const NWS_UA = process.env.NWS_USER_AGENT || 'PrescribedBurnApp/3.0';
 
 interface CountyWeather {
-  windSpeed: number;
-  windGust: number;
-  windDirection: number;
-  windDirectionCardinal: string;
-  mixingHeight: number;
-  transportWindSpeed: number;
-  transportWindDirection: number;
+  mixingHeight: number; // ft
+  transportWindSpeed: number; // mph
+  transportWindDirection: number | null;
+  transportWindDirectionCardinal: string;
   ventilationIndex: number;
   dispersionQuality: string;
   source: 'NWS Live';
@@ -40,11 +38,15 @@ export async function POST(request: NextRequest) {
   if (limited) return limited;
 
   try {
-    const { counties } = await request.json() as {
-      counties: { county: string; lat: number; lon: number }[];
-    };
+    const body = await request.json().catch(() => null) as {
+      counties?: { county: string; lat: number; lon: number }[];
+    } | null;
+    const counties = body?.counties;
 
-    if (!counties || !counties.length) {
+    if (!Array.isArray(counties)) {
+      return NextResponse.json({ error: 'Expected { counties: [...] }' }, { status: 400 });
+    }
+    if (!counties.length) {
       return NextResponse.json({});
     }
 
@@ -55,7 +57,7 @@ export async function POST(request: NextRequest) {
 
     // Data type and range verification
     for (const entry of counties) {
-      if (!entry.county || typeof entry.county !== 'string' || entry.county.length > 100) {
+      if (!entry?.county || typeof entry.county !== 'string' || entry.county.length > 100) {
         return NextResponse.json({ error: 'Invalid county name' }, { status: 400 });
       }
       if (typeof entry.lat !== 'number' || isNaN(entry.lat) || entry.lat < -90 || entry.lat > 90) {
@@ -134,10 +136,9 @@ async function fetchLocationWeather(lat: number, lon: number, deadline: AbortSig
 
     // Step 3: Find current hour values
     const now = Date.now();
-    const getValue = (series: { values?: Array<{ validTime: string; value: number }> }): number => {
-      if (!series?.values?.length) return 0;
-
-      for (const entry of series.values) {
+    // Null when NWS has nothing for this hour; the page then keeps MFC's values
+    const getValue = (series: { values?: Array<{ validTime: string; value: number | null }> } | undefined): number | null => {
+      for (const entry of series?.values ?? []) {
         const [start, duration] = entry.validTime.split('/');
         const startMs = new Date(start).getTime();
         // Parse ISO 8601 duration
@@ -149,62 +150,30 @@ async function fetchLocationWeather(lat: number, lon: number, deadline: AbortSig
         }
       }
 
-      // Fallback: closest to now
-      let bestVal = series.values[0].value;
-      let bestDiff = Infinity;
-      for (const entry of series.values) {
-        const diff = Math.abs(new Date(entry.validTime.split('/')[0]).getTime() - now);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestVal = entry.value;
-        }
-      }
-      return bestVal;
+      return null;
     };
 
-    // Extract current values with dynamic conversions based on uom
-    const windSpeedRaw = getValue(props.windSpeed);
-    const windSpeedMph = Math.round(convertNWSValue(windSpeedRaw, props.windSpeed?.uom, 'mph'));
+    // Convert with the units NWS declares (uom)
+    const mixingRaw = getValue(props.mixingHeight);
+    const transportRaw = getValue(props.transportWindSpeed);
+    if (mixingRaw === null || transportRaw === null) return null;
 
-    const windGustRaw = getValue(props.windGust);
-    const windGustMph = Math.round(convertNWSValue(windGustRaw, props.windGust?.uom, 'mph'));
-
-    const windDirDeg = getValue(props.windDirection);
-
-    const mixingHeightRaw = getValue(props.mixingHeight);
-    const mixingHeightFt = Math.round(convertNWSValue(mixingHeightRaw, props.mixingHeight?.uom, 'ft'));
-
-    const transportWindRaw = getValue(props.transportWindSpeed);
-    const transportWindMph = Math.round(convertNWSValue(transportWindRaw, props.transportWindSpeed?.uom, 'mph'));
-
-    const transportWindDir = getValue(props.transportWindDirection);
-    const vi = mixingHeightFt * transportWindMph;
-
-    let dispersionQuality: string;
-    if (vi < 20000) dispersionQuality = 'Poor (Trapping)';
-    else if (vi < 40000) dispersionQuality = 'Fair';
-    else dispersionQuality = 'Good (Clearing)';
+    const mixingFt = convertNWSValue(mixingRaw, props.mixingHeight?.uom, 'ft');
+    const transportMph = convertNWSValue(transportRaw, props.transportWindSpeed?.uom, 'mph');
+    const direction = getValue(props.transportWindDirection);
+    const vi = Math.round(mixingFt * transportMph);
 
     const weather: CountyWeather = {
-      windSpeed: windSpeedMph,
-      windGust: windGustMph,
-      windDirection: windDirDeg,
-      windDirectionCardinal: degreesToCardinal(windDirDeg),
-      mixingHeight: mixingHeightFt,
-      transportWindSpeed: transportWindMph,
-      transportWindDirection: transportWindDir,
-      ventilationIndex: Math.round(vi),
-      dispersionQuality,
+      mixingHeight: Math.round(mixingFt),
+      transportWindSpeed: Math.round(transportMph * 10) / 10,
+      transportWindDirection: direction,
+      transportWindDirectionCardinal: direction === null ? '' : degreesToCardinal(direction),
+      ventilationIndex: vi,
+      dispersionQuality: permitDispersionQuality(vi),
       source: 'NWS Live',
     };
     return weather;
   } catch {
     return null;
   }
-}
-
-function degreesToCardinal(deg: number): string {
-  const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-  const idx = Math.round(deg / 22.5) % 16;
-  return dirs[idx] || 'N';
 }
