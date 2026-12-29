@@ -112,7 +112,8 @@ describe('AirNow errors sent as HTTP 200', () => {
   const error = (Message: string) => [{ WebServiceError: [{ Message }] }];
 
   it('reads "no current forecasts" (Mississippi, Nov-Feb) as an empty answer', async () => {
-    for (const body of [error('There are no current forecasts available.'), error('No forecasts are available for this location at this time.'), { WebServiceError: [{ Message: 'There are no current forecasts available.' }] }, []]) {
+    for (const body of [error('There are no current forecasts available.'), error('No forecasts are available for this location at this time.'),
+      error('Error - There is no reporting area at your searched location'), { WebServiceError: [{ Message: 'There are no current forecasts available.' }] }, []]) {
       upstream(body);
       const res = await GET(req('type=forecast&lat=32.3&lon=-90.18'));
       expect(res.status).toBe(200);

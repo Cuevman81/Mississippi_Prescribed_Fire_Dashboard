@@ -89,8 +89,9 @@ function airNowUrl(path: string, lat: number, lon: number): string {
 /**
  * AirNow answers errors with HTTP 200 and a WebServiceError object instead of
  * a list. "There are no current forecasts available" (Mississippi from
- * November through February) is an ordinary empty answer; anything else is a
- * failure and must not look like one.
+ * November through February) and "There is no reporting area at your searched
+ * location" (Starkville, Natchez) are ordinary empty answers; anything else is
+ * a failure and must not look like one.
  */
 function readAirNowList(raw: unknown): Record<string, unknown>[] {
   if (Array.isArray(raw) && !raw.some((r) => r?.WebServiceError)) return raw;
@@ -101,7 +102,7 @@ function readAirNowList(raw: unknown): Record<string, unknown>[] {
   };
   collect(raw);
   const failed = messages.some((m) => /invalid|key|limit|exceed|denied|authori|service|unavailable|time.?out|database|retriev|fail/i.test(m));
-  if (!failed && messages.some((m) => /\bno\b.*\b(forecasts?|observations?|data|results?)\b/i.test(m))) return [];
+  if (!failed && messages.some((m) => /\bno\b.*\b(forecasts?|observations?|data|results?|reporting area)\b/i.test(m))) return [];
   logAirNowReply(messages.join(' | '));
   throw new Error('AirNow returned an error instead of data');
 }

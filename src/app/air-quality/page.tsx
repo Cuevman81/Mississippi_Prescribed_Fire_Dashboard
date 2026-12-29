@@ -55,7 +55,7 @@ export default function AirQualityPage() {
     ? 'Loading forecast…'
     : aqiErrors.forecast
       ? 'AirNow gave no usable answer for this location, so the forecast is unknown.'
-      : 'No forecast issued. Mississippi forecasts run March through October.';
+      : 'No forecast for this location. In Mississippi, forecasts are issued March through October and only for some areas.';
 
   return (
     <div className="space-y-4">
