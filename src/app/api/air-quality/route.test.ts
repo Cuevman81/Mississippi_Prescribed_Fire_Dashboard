@@ -112,7 +112,7 @@ describe('AirNow errors sent as HTTP 200', () => {
   const error = (Message: string) => [{ WebServiceError: [{ Message }] }];
 
   it('reads "no current forecasts" (Mississippi, Nov-Feb) as an empty answer', async () => {
-    for (const body of [error('There are no current forecasts available.'), { WebServiceError: [{ Message: 'There are no current forecasts available.' }] }, []]) {
+    for (const body of [error('There are no current forecasts available.'), error('No forecasts are available for this location at this time.'), { WebServiceError: [{ Message: 'There are no current forecasts available.' }] }, []]) {
       upstream(body);
       const res = await GET(req('type=forecast&lat=32.3&lon=-90.18'));
       expect(res.status).toBe(200);
@@ -122,7 +122,7 @@ describe('AirNow errors sent as HTTP 200', () => {
 
   it('reports a bad key or used-up quota as a failure, not as no data', async () => {
     for (const type of ['current', 'forecast', 'monitors']) {
-      for (const message of ['Invalid API key', 'Web service request limit exceeded', 'There is no data service at this address']) {
+      for (const message of ['Invalid API key', 'Web service request limit exceeded', 'There is no data service at this address', 'No forecasts: request limit exceeded', 'Something unexpected']) {
         upstream(error(message));
         expect((await GET(req(`type=${type}&lat=32.3&lon=-90.18`))).status).toBe(500);
       }
