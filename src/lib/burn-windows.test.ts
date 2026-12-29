@@ -180,14 +180,21 @@ describe('Ozone Action Days', () => {
     expect(run('Harrison', [day({ parameterName: 'PM2.5' }), day({ actionDay: false })]).vetoes).toEqual([]);
   });
 
-  it('will not confirm the day while AirNow is unreachable in ozone season', () => {
-    const check = (county: string, when: string, aqiForecast: AQIForecast[] = [], aqiForecastPending = true) => burnWindowRestrictions({
-      alerts: [], alertsAvailable: true, burnBansLoaded: true, aqiForecast, aqiForecastPending, now: Date.parse(when),
+  it('covers a longer window that runs into the day', () => {
+    const r = run('Harrison', [day()]);
+    const evening = Date.parse('2026-08-09T20:00:00-05:00');
+    expect(vetoesForWindow(r, evening, evening + 4 * 3600000)).toHaveLength(0); // ends at midnight
+    expect(vetoesForWindow(r, evening, evening + 5 * 3600000)).toHaveLength(1);
+  });
+
+  it('will not confirm the day without an ozone forecast in ozone season', () => {
+    const check = (county: string, when: string, aqiForecast: AQIForecast[] = []) => burnWindowRestrictions({
+      alerts: [], alertsAvailable: true, burnBansLoaded: true, aqiForecast, now: Date.parse(when),
       burnBanStatus: { effect: 'none', county, ban: null, message: '' },
     }).unconfirmed.length;
     expect(check('Harrison', '2026-08-10T15:00:00Z')).toBe(1);
-    expect(check('Harrison', '2026-08-10T15:00:00Z', [], false)).toBe(0);
-    // Today's forecast from an earlier load is enough
+    // PM2.5 alone doesn't answer it; today's ozone forecast does
+    expect(check('Harrison', '2026-08-10T15:00:00Z', [day({ parameterName: 'PM2.5' })])).toBe(1);
     expect(check('Harrison', '2026-08-10T15:00:00Z', [day({ actionDay: false })])).toBe(0);
     expect(check('Harrison', '2026-12-29T15:00:00Z')).toBe(0);
     expect(check('Hinds', '2026-08-10T15:00:00Z')).toBe(0);

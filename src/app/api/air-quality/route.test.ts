@@ -122,7 +122,7 @@ describe('AirNow errors sent as HTTP 200', () => {
 
   it('reports a bad key or used-up quota as a failure, not as no data', async () => {
     for (const type of ['current', 'forecast', 'monitors']) {
-      for (const message of ['Invalid API key', 'Web service request limit exceeded']) {
+      for (const message of ['Invalid API key', 'Web service request limit exceeded', 'There is no data service at this address']) {
         upstream(error(message));
         expect((await GET(req(`type=${type}&lat=32.3&lon=-90.18`))).status).toBe(500);
       }

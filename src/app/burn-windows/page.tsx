@@ -117,7 +117,7 @@ export default function BurnWindowsPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {burnWindows.map((w, i) => {
-                const vetoed = vetoesForWindow(restrictions, Date.parse(w.start)).length > 0;
+                const vetoed = vetoesForWindow(restrictions, Date.parse(w.start), Date.parse(w.start) + w.hours * 3600000).length > 0;
                 return (
                 <div
                   key={i}

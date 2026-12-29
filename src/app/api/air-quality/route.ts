@@ -94,8 +94,9 @@ function airNowUrl(path: string, lat: number, lon: number): string {
  */
 function readAirNowList(raw: unknown): Record<string, unknown>[] {
   if (Array.isArray(raw) && !raw.some((r) => r?.WebServiceError)) return raw;
-  const text = JSON.stringify(raw ?? null);
-  if (/\bno\b[^"]*\b(forecasts?|observations?|data|results?)\b/i.test(text)) return [];
+  const holder = (Array.isArray(raw) ? raw : [raw]).find((r) => r?.WebServiceError);
+  const errors = [holder?.WebServiceError].flat();
+  if (errors.length > 0 && errors.every((e) => /^There are no current (forecasts|observations) available\.?$/i.test(String(e?.Message ?? '').trim()))) return [];
   throw new Error('AirNow returned an error instead of data');
 }
 

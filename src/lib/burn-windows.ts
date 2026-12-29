@@ -106,8 +106,6 @@ export function burnWindowRestrictions(opts: {
   /** false while the first burn ban check is still in flight */
   burnBansLoaded: boolean;
   aqiForecast?: AQIForecast[];
-  /** The AirNow forecast hasn't loaded, or the last try failed */
-  aqiForecastPending?: boolean;
   timeZone?: string;
   now?: number;
 }): WindowRestrictions {
@@ -146,7 +144,8 @@ export function burnWindowRestrictions(opts: {
     const today = new Date(now).toLocaleDateString('en-CA', { timeZone });
     const month = Number(today.slice(5, 7));
     const haveToday = aqiForecast.some((f) => f.dateForecast === today && isOzone(f));
-    if (opts.aqiForecastPending && !haveToday && month >= 3 && month <= 10) {
+    // Not loaded, failed, or not issued: none of them means "not an action day"
+    if (!haveToday && month >= 3 && month <= 10) {
       unconfirmed.push(`Ozone Action Day not confirmed for ${ozoneCounty} County — check airnow.gov`);
     }
   }
@@ -194,9 +193,13 @@ export function localMidnight(day: string, timeZone: string): number {
   return utc - offsetAt(first);
 }
 
-/** The vetoes that cover a window starting at `windowStart` (ms) */
-export function vetoesForWindow(restrictions: WindowRestrictions, windowStart: number): Veto[] {
+/** The vetoes in force at any time during a window (ms; one hour long unless `windowEnd` is given) */
+export function vetoesForWindow(
+  restrictions: WindowRestrictions,
+  windowStart: number,
+  windowEnd = windowStart + 3600000
+): Veto[] {
   return restrictions.vetoes.filter(
-    (v) => (v.until === null || windowStart < v.until) && (v.from === undefined || windowStart >= v.from)
+    (v) => (v.until === null || windowStart < v.until) && (v.from === undefined || windowEnd > v.from)
   );
 }

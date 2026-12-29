@@ -70,7 +70,7 @@ export function BurnWindowFinder() {
                                 const avgTemp = Math.round(w.temps.reduce((a: number, b: number) => a + b, 0) / w.hours);
                                 const avgRH = Math.round(w.rhs.reduce((a: number, b: number) => a + b, 0) / w.hours);
                                 const avgWind = Math.round((w.winds.reduce((a: number, b: number) => a + b, 0) / w.hours) * 10) / 10;
-                                const vetoed = vetoesForWindow(restrictions, w.startTime.getTime()).length > 0;
+                                const vetoed = vetoesForWindow(restrictions, w.startTime.getTime(), end.getTime()).length > 0;
 
                                 return (
                                     <div key={idx} className={`bg-white border rounded-xl p-4 shadow-sm relative overflow-hidden ${vetoed ? 'border-red-300' : 'border-green-200'}`}>

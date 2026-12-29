@@ -88,10 +88,11 @@ export function buildHourlyForecast(opts: {
 
   const weatherMap = new Map<string, NWSWeatherEntry[]>();
   for (const entry of grid.weather?.values ?? []) {
+    if (!Array.isArray(entry.value)) continue; // no data, which is not "nothing expected"
     const [timeStr, durationStr] = entry.validTime.split('/');
     const start = new Date(timeStr).getTime();
     for (let h = 0; h < parseISODuration(durationStr); h++) {
-      weatherMap.set(new Date(start + h * HOUR_MS).toISOString(), entry.value ?? []);
+      weatherMap.set(new Date(start + h * HOUR_MS).toISOString(), entry.value);
     }
   }
 

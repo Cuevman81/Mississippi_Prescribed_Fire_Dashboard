@@ -56,6 +56,10 @@ describe('buildHourlyForecast', () => {
       .toMatchObject({ hainesIndex: null, precipChance: null, skyCover: null, windGust: null, windDirection: null, windDirectionCardinal: '', stabilityClass: null, adi: null, thunder: 'unknown' });
   });
 
+  it('reads a null weather value as unknown, not as no storms', () => {
+    expect(noon({ weather: { uom: '', values: [{ validTime: `${at(-6)}/PT200H`, value: null }] } }).thunder).toBe('unknown');
+  });
+
   it('skips hours without temperature, humidity or wind', () => {
     expect(build({ relativeHumidity: none })).toEqual([]);
     expect(build({ windSpeed: none })).toEqual([]);

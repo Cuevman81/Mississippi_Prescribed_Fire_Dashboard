@@ -8,12 +8,11 @@ import { evaluateBurnStatus, type BurnStatus } from '@/lib/burn-status';
 
 /** Veto alerts, county burn bans and unconfirmed checks that override the forecast windows */
 export function useWindowRestrictions(): WindowRestrictions {
-  const { alerts, alertsAvailable, burnBans, burnBanStatus, aqiForecast, aqiErrors, aqiLoading, timezone, now } = useDashboard();
+  const { alerts, alertsAvailable, burnBans, burnBanStatus, aqiForecast, timezone, now } = useDashboard();
   const burnBansLoaded = burnBans !== null;
-  const aqiForecastPending = aqiLoading || aqiErrors.forecast;
   return useMemo(
-    () => burnWindowRestrictions({ alerts, alertsAvailable, burnBanStatus, burnBansLoaded, aqiForecast, aqiForecastPending, timeZone: timezone, now }),
-    [alerts, alertsAvailable, burnBanStatus, burnBansLoaded, aqiForecast, aqiForecastPending, timezone, now]
+    () => burnWindowRestrictions({ alerts, alertsAvailable, burnBanStatus, burnBansLoaded, aqiForecast, timeZone: timezone, now }),
+    [alerts, alertsAvailable, burnBanStatus, burnBansLoaded, aqiForecast, timezone, now]
   );
 }
 
